@@ -1,4 +1,4 @@
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes;
+namespace HazelnutQL.Core.AST;
 
 public sealed class ArgumentNode : ASTNode
 {
@@ -17,4 +17,5 @@ public sealed class VariableDefinitionNode : ASTNode
     public required string Name { get; init; }
     public required TypeNode Type { get; init; }
     public ValueNode? DefaultValue { get; init; }
+    public IReadOnlyList<DirectiveNode> Directives { get; init; } = [];
 }

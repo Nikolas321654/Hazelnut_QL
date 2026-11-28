@@ -1,4 +1,4 @@
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes.Interfaces;
+namespace HazelnutQL.Core.AST.Interfaces;
 
 public interface ISelectionNode
 {
