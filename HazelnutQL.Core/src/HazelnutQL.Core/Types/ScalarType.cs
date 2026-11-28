@@ -1,16 +1,18 @@
 using System.Text.Json;
-using HazelnutQL.Core.HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Schema.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public class ScalarType : IInputType, IOutputType
 {
-    private readonly Func<object?, object?> _parseValue;
-    private readonly Func<object?, object?> _serialize;
+    private readonly Func<object, object?> _parseValue;
+    private readonly Func<object, object?> _serialize;
 
-    public ScalarType(string name, Func<object?, object?> parseValue, Func<object?, object?> serialize)
+    public ScalarType(string name, Func<object, object?> parseValue, Func<object, object?> serialize)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(parseValue);
+        ArgumentNullException.ThrowIfNull(serialize);
         Name = name;
         _parseValue = parseValue;
         _serialize = serialize;

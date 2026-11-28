@@ -1,15 +1,15 @@
 using System.Globalization;
 using System.Text.Json;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public static class ScalarTypes
 {
-    public static readonly ScalarType Int = new("Int", ParseInt, ParseInt);
-    public static readonly ScalarType Float = new("Float", ParseFloat, ParseFloat);
-    public static readonly ScalarType String = new("String", ParseString, ParseString);
-    public static readonly ScalarType Boolean = new("Boolean", ParseBoolean, ParseBoolean);
-    public static readonly ScalarType ID = new("ID", ParseId, ParseId);
+    public static readonly ScalarType Int = new("Int", ParseIntInput, SerializeIntOutput);
+    public static readonly ScalarType Float = new("Float", ParseFloatInput, SerializeFloatOutput);
+    public static readonly ScalarType String = new("String", ParseStringInput, SerializeStringOutput);
+    public static readonly ScalarType Boolean = new("Boolean", ParseBooleanInput, SerializeBooleanOutput);
+    public static readonly ScalarType ID = new("ID", ParseIdInput, SerializeIdOutput);
 
     public static IReadOnlyList<ScalarType> All { get; } = [Int, Float, String, Boolean, ID];
 
@@ -23,74 +23,105 @@ public static class ScalarTypes
         return e.ValueKind switch
         {
             JsonValueKind.Number => e.TryGetInt64(out var l) ? (object)l : e.GetDouble(),
-            JsonValueKind.String => e.GetString()!,
+            JsonValueKind.String => e.GetString() ?? string.Empty,
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             _ => throw new FormatException($"Unsupported JSON value kind '{e.ValueKind}'.")
         };
     }
 
-    private static object? ParseInt(object? raw)
+    private static object? ParseIntInput(object raw) => CoerceInt(Unwrap(raw));
+
+    private static object? SerializeIntOutput(object raw) => CoerceInt(Unwrap(raw));
+
+    private static int CoerceInt(object value)
     {
-        switch (Unwrap(raw!))
+        return value switch
         {
-            case int i:
-                return i;
-            case long l when l is >= int.MinValue and <= int.MaxValue:
-                return (int)l;
-            case short s:
-                return (int)s;
-            case byte b:
-                return (int)b;
-            case double d when d == Math.Floor(d) && d is >= int.MinValue and <= int.MaxValue:
-                return (int)d;
-            default:
-                throw new FormatException($"Int cannot represent value: {raw}");
-        }
+            int i => i,
+            long l when l is >= int.MinValue and <= int.MaxValue => (int)l,
+            short s => s,
+            byte b => b,
+            double d when d == Math.Floor(d) && d is >= int.MinValue and <= int.MaxValue => (int)d,
+            _ => throw new FormatException($"Int cannot represent value: {value}")
+        };
     }
 
-    private static object? ParseFloat(object? raw)
+    private static object? ParseFloatInput(object raw) => CoerceFloat(Unwrap(raw));
+
+    private static object? SerializeFloatOutput(object raw) => CoerceFloat(Unwrap(raw));
+
+    private static double CoerceFloat(object value)
     {
-        switch (Unwrap(raw!))
+        return value switch
         {
-            case double d when double.IsFinite(d):
-                return d;
-            case float f when float.IsFinite(f):
-                return (double)f;
-            case int i:
-                return (double)i;
-            case long l:
-                return (double)l;
-            default:
-                throw new FormatException($"Float cannot represent value: {raw}");
-        }
+            double d when double.IsFinite(d) => d,
+            float f when float.IsFinite(f) => f,
+            int i => i,
+            long l => l,
+            _ => throw new FormatException($"Float cannot represent value: {value}")
+        };
     }
 
-    private static object? ParseString(object? raw)
+    private static object? ParseStringInput(object raw)
     {
-        return Unwrap(raw!) switch
+        return Unwrap(raw) switch
         {
             string s => s,
             _ => throw new FormatException($"String cannot represent value: {raw}")
         };
     }
 
-    private static object? ParseBoolean(object? raw)
+    private static object? SerializeStringOutput(object raw)
     {
-        return Unwrap(raw!) switch
+        return Unwrap(raw) switch
+        {
+            string s => s,
+            bool b => b ? "true" : "false",
+            int i => i.ToString(CultureInfo.InvariantCulture),
+            long l => l.ToString(CultureInfo.InvariantCulture),
+            double d when double.IsFinite(d) => d.ToString(CultureInfo.InvariantCulture),
+            _ => throw new FormatException($"String cannot represent value: {raw}")
+        };
+    }
+
+    private static object? ParseBooleanInput(object raw)
+    {
+        return Unwrap(raw) switch
         {
             bool b => b,
             _ => throw new FormatException($"Boolean cannot represent value: {raw}")
         };
     }
 
-    private static object? ParseId(object? raw)
+    private static object? SerializeBooleanOutput(object raw)
     {
-        return Unwrap(raw!) switch
+        return Unwrap(raw) switch
+        {
+            bool b => b,
+            _ => throw new FormatException($"Boolean cannot represent value: {raw}")
+        };
+    }
+
+    private static object? ParseIdInput(object raw)
+    {
+        return Unwrap(raw) switch
         {
             string s => s,
             int i => i.ToString(CultureInfo.InvariantCulture),
             long l => l.ToString(CultureInfo.InvariantCulture),
+            _ => throw new FormatException($"ID cannot represent value: {raw}")
+        };
+    }
+
+    private static object? SerializeIdOutput(object raw)
+    {
+        return Unwrap(raw) switch
+        {
+            string s => s,
+            int i => i.ToString(CultureInfo.InvariantCulture),
+            long l => l.ToString(CultureInfo.InvariantCulture),
+            Guid g => g.ToString(),
             _ => throw new FormatException($"ID cannot represent value: {raw}")
         };
     }
