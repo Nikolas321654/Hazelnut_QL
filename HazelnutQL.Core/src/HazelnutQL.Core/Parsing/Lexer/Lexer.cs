@@ -1,8 +1,8 @@
 using System.Text;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
+namespace HazelnutQL.Core.Parsing.Lexer;
 
-public class Lexer(string source)
+public class Lexer(string? source)
 {
     private int _column = 1;
     private int _line = 1;
@@ -28,7 +28,7 @@ public class Lexer(string source)
     {
         if (IsEnd)
         {
-            return '\0';
+            throw new InvalidOperationException("Unexpected end of input.");
         }
 
         char currentChar = _source[_position++];
@@ -68,7 +68,6 @@ public class Lexer(string source)
         {
             char c = Peek();
 
-            // BOM, whitespace, line terminators and commas are insignificant
             if (c is ' ' or '\t' or '\r' or '\n' or ',' or '\uFEFF')
             {
                 Read();
@@ -146,6 +145,7 @@ public class Lexer(string source)
             string value = PeekAt(1) == '"' && PeekAt(2) == '"'
                 ? ReadBlockString(startLine, startColumn, startPosition)
                 : ReadString(startLine, startColumn, startPosition);
+            
             return CreateToken(value, TokenKind.String, startLine, startColumn, startPosition);
         }
 
@@ -164,6 +164,7 @@ public class Lexer(string source)
                 "null" => TokenKind.Null,
                 _ => TokenKind.Name
             };
+            
             return CreateToken(value, kind, startLine, startColumn, startPosition);
         }
 
@@ -279,9 +280,10 @@ public class Lexer(string source)
                 throw Error("Unterminated string literal.", startLine, startColumn, startPosition);
             }
 
-            if (c < ' ' && c != '\t')
+            if (char.IsSurrogate(c))
             {
-                throw Error($"Invalid character within string: U+{(int)c:X4}.", _line, _column - 1, _position - 1);
+                AppendValidatedSurrogate(builder, c, _line, _column - 1, _position - 1);
+                continue;
             }
 
             if (c != '\\')
@@ -293,6 +295,11 @@ public class Lexer(string source)
             int escapeLine = _line;
             int escapeColumn = _column - 1;
             int escapeStart = _position - 1;
+            if (IsEnd)
+            {
+                throw Error("Invalid character escape sequence: '\\'.", escapeLine, escapeColumn, escapeStart);
+            }
+
             char escaped = Read();
             switch (escaped)
             {
@@ -320,7 +327,6 @@ public class Lexer(string source)
 
         if (code is >= 0xD800 and <= 0xDBFF)
         {
-            // A leading surrogate must be followed by a \uXXXX trailing surrogate
             if (Peek() != '\\' || PeekAt(1) != 'u')
             {
                 throw Error("Invalid Unicode escape sequence: lone surrogate.", line, column, escapeStart);
@@ -424,8 +430,27 @@ public class Lexer(string source)
                 continue;
             }
 
-            raw.Append(Read());
+            char c = Read();
+            if (char.IsSurrogate(c))
+            {
+                AppendValidatedSurrogate(raw, c, _line, _column - 1, _position - 1);
+                continue;
+            }
+
+            raw.Append(c);
         }
+    }
+
+    private void AppendValidatedSurrogate(StringBuilder builder, char c, int line, int column, int startOffset)
+    {
+        if (char.IsHighSurrogate(c) && !IsEnd && char.IsLowSurrogate(Peek()))
+        {
+            builder.Append(c);
+            builder.Append(Read());
+            return;
+        }
+
+        throw Error("Invalid surrogate character in string.", line, column, startOffset);
     }
 
     private static string DedentBlockString(string raw)

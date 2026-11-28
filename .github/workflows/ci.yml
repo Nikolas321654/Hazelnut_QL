@@ -7,6 +7,13 @@ on:
     branches: [ "main", "master", "develop" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   SOLUTION_PATH: 'HazelnutQL.Core.sln'
 
@@ -37,8 +44,6 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore ${{ env.SOLUTION_PATH }}
 
-      # Temporarily disabled: .editorconfig expects CRLF, but Linux checkout yields LF.
-      # Re-enable after adding .gitattributes (eol=crlf) or switching to end_of_line = lf.
       - name: Check code formatting (dotnet format)
         if: false
         run: dotnet format ${{ env.SOLUTION_PATH }} --verify-no-changes --verbosity diagnostic
@@ -80,6 +85,14 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/*.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Restore dependencies
         run: dotnet restore ${{ env.SOLUTION_PATH }}
 
@@ -89,7 +102,7 @@ jobs:
       - name: Run Stryker Mutation Testing
         working-directory: ./HazelnutQL.Core.Tests
         run: >
-          dotnet-stryker
+          dotnet tool run dotnet-stryker
           --project ../HazelnutQL.Core/HazelnutQL.Core.csproj
           --reporter "html"
           --reporter "progress"
@@ -117,6 +130,14 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/*.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
 
       - name: Pack NuGet Package (HazelnutQL.Core)
         run: >
