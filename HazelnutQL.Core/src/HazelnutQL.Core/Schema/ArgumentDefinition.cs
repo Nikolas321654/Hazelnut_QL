@@ -1,17 +1,27 @@
-using HazelnutQL.Core.HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Schema.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public class ArgumentDefinition
 {
-    public ArgumentDefinition(string name, IGraphQLType type, object? defaultValue = null, bool hasDefaultValue = false)
+    public ArgumentDefinition(string name, IGraphQLType type)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(type);
         Name = name;
         Type = type;
+        HasDefaultValue = false;
+        DefaultValue = null;
+    }
+
+    public ArgumentDefinition(string name, IGraphQLType type, object? defaultValue)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(type);
+        Name = name;
+        Type = type;
+        HasDefaultValue = true;
         DefaultValue = defaultValue;
-        HasDefaultValue = hasDefaultValue || defaultValue is not null;
     }
 
     public string Name { get; }

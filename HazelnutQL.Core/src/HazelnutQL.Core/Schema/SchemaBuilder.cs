@@ -1,7 +1,7 @@
-using HazelnutQL.Core.HazelnutQL.Core.Execution.Interfaces;
-using HazelnutQL.Core.HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Execution.Interfaces;
+using HazelnutQL.Core.Schema.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public static class TypeExtensions
 {
@@ -60,7 +60,7 @@ public sealed class SchemaBuilder
             union.AddPossibleType(member);
         }
 
-        return union;
+        return union; 
     }
 
     public SchemaBuilder Query(ObjectType query)

@@ -1,6 +1,6 @@
-using HazelnutQL.Core.HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Schema.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public class Schema
 {
@@ -50,12 +50,13 @@ public class Schema
         switch (type)
         {
             case ObjectType obj:
+                obj.Freeze();
                 foreach (var field in obj.Fields.Values)
                 {
                     Register(field.Type);
                     foreach (var argument in field.Arguments.Values)
                     {
-                        if (Unwrap(argument.Type) is not IInputType)
+                        if (!IsInputType(argument.Type))
                         {
                             throw new InvalidOperationException(
                                 $"Argument '{argument.Name}' on field '{obj.Name}.{field.Name}' must have an input type, got '{argument.Type.Name}'.");
@@ -72,6 +73,7 @@ public class Schema
                     throw new InvalidOperationException($"Union '{union.Name}' must have at least one member type.");
                 }
 
+                union.Freeze();
                 foreach (var member in union.PossibleTypes)
                 {
                     Register(member);
@@ -81,7 +83,13 @@ public class Schema
         }
     }
 
-    private static IGraphQLType Unwrap(IGraphQLType type)
+    public static bool IsInputType(IGraphQLType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return Unwrap(type) is IInputType;
+    }
+
+    public static IGraphQLType Unwrap(IGraphQLType type)
     {
         while (true)
         {
