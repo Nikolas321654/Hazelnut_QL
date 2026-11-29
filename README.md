@@ -83,31 +83,36 @@ flowchart TD
 
 ---
 
+## 🛠 Build & Test
+
+```bash
+dotnet build HazelnutQL.Core.sln
+dotnet test HazelnutQL.Core.sln
+```
+
 ## 🛠 Solution Architecture
 
-To keep boundaries clean and avoid circular build dependencies, the solution is organized into an algorithmic core library, test suites, and a showcase host:
+To keep boundaries clean and avoid circular build dependencies, the solution is organized into an algorithmic core library and test suites:
 
 ```text
-HazelnutQL.sln
+HazelnutQL.Core.sln
 │
-├── 📁 src/
-│   └── 📦 HazelnutQL.Core/             # Pure .NET Class Library (Zero external dependencies)
-│       ├── 📁 Parsing/                 # Lexer, Token, TokenKind, SourceLocation
+├── 📁 HazelnutQL.Core/
+│   └── 📁 src/HazelnutQL.Core/         # Pure .NET Class Library (Zero external dependencies)
 │       ├── 📁 AST/                     # DocumentNode, FieldNode, SelectionSetNode, etc.
-│       ├── 📁 Types/                   # Schema, ObjectType, ScalarType, UnionType, Type Modifiers
-│       ├── 📁 Validation/              # ValidationEngine, Rules (Visitor, DFS Cycle Detection)
-│       ├── 📁 Execution/               # ExecutionEngine, ResolveFieldContext, VariableCoercer
-│       └── GraphQLEngine.cs            # Primary facade & pipeline entry point
+│       ├── 📁 Parsing/                 # Lexer, Parser, Token, TokenKind, SourceLocation
+│       ├── 📁 Schema/                  # Schema, SchemaBuilder, FieldDefinition, ArgumentDefinition
+│       ├── 📁 Types/                   # ObjectType, ScalarType, ScalarTypes, UnionType, ListType, NonNullType
+│       ├── 📁 Validation/              # ValidationEngine, ValidationContext, Rules (Visitor, DFS Cycle Detection)
+│       ├── 📁 Execution/               # ExecutionEngine, GraphQLEngine, VariableCoercer, FieldCollector
+│       └── HazelnutQLEngine.cs         # Primary facade entry point
 │
-├── 📁 tests/
-│   └── 📦 HazelnutQL.Tests/            # Automated test suite (xUnit, FsCheck, Stryker.NET)
-│       ├── 📁 Parsing/                 # Boundary token tests and AST verification
-│       ├── 📁 Validation/              # Rule compliance & cycle detection tests
-│       └── 📁 Execution/               # Resolver resolution, concurrency, and null bubbling
-│
-└── 📁 samples/
-    └── 📦 HazelnutQL.Demo/             # Minimal console/web consumer showcasing the API
-        └── Program.cs
+└── 📁 HazelnutQL.Core.Tests/           # Automated test suite (xUnit, FsCheck, Stryker.NET)
+    ├── 📁 Parsing/                     # Lexer & Parser tests
+    ├── 📁 Schema/                      # Type system & Schema tests
+    ├── 📁 Validation/                  # Rule compliance & cycle detection tests
+    ├── 📁 Execution/                   # Variable coercion & end-to-end execution tests
+    └── 📁 Properties/                  # Property-based tests (FsCheck)
 ```
 
 ---
@@ -124,7 +129,7 @@ Engine correctness and boundary resilience are guaranteed through a three-tier q
     * Randomized valid query generators ensuring structural invariants: *the serialized JSON schema shape must strictly mirror the requested AST selection tree*.
     * Deeply nested selection sets to verify immunity to `StackOverflowException`.
 3. **Mutation Testing (Stryker.NET):**
-    * Automated mutation injection (inverting conditionals, boundary offsets, modifier swaps) across the lexer, parser, and validation engine.
+    * Automated mutation injection (inverting conditionals, boundary offsets, modifier swaps) across the core modules (`Parsing`, `Schema`, `Types`, `Validation`, `Execution`).
     * High mutation score targets to ensure tests validate domain logic rather than raw line coverage.
 
 ---
