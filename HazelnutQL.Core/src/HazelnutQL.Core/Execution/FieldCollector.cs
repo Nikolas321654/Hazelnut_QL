@@ -1,4 +1,5 @@
 using HazelnutQL.Core.AST;
+using HazelnutQL.Core.AST.Interfaces;
 using HazelnutQL.Core.Schema;
 
 namespace HazelnutQL.Core.Execution;
@@ -6,6 +7,8 @@ namespace HazelnutQL.Core.Execution;
 internal static class FieldCollector
 {
     public const int DefaultMaxExpandedDepth = 256;
+
+    private static readonly NonNullType NonNullBoolean = new(ScalarTypes.Boolean);
 
     public static Dictionary<string, List<FieldNode>> CollectFields(
         Schema.Schema schema,
@@ -17,7 +20,7 @@ internal static class FieldCollector
         int currentDepth = 0,
         int maxDepth = DefaultMaxExpandedDepth)
     {
-        var grouped = new Dictionary<string, List<FieldNode>>(StringComparer.Ordinal);
+        Dictionary<string, List<FieldNode>> grouped = new(StringComparer.Ordinal);
         CollectFieldsRecursive(
             schema,
             runtimeType,
@@ -47,7 +50,7 @@ internal static class FieldCollector
             throw new InvalidOperationException($"Query exceeds maximum expanded selection depth of {maxDepth}.");
         }
 
-        foreach (var selection in selectionSet.Selections)
+        foreach (ISelectionNode selection in selectionSet.Selections)
         {
             switch (selection)
             {
@@ -57,7 +60,7 @@ internal static class FieldCollector
                         continue;
                     }
 
-                    if (!grouped.TryGetValue(field.ResponseKey, out var list))
+                    if (!grouped.TryGetValue(field.ResponseKey, out List<FieldNode>? list))
                     {
                         list = [];
                         grouped[field.ResponseKey] = list;
@@ -100,7 +103,7 @@ internal static class FieldCollector
                         continue;
                     }
 
-                    if (!fragments.TryGetValue(spread.Name, out var fragment))
+                    if (!fragments.TryGetValue(spread.Name, out FragmentDefinitionNode? fragment))
                     {
                         continue;
                     }
@@ -139,26 +142,35 @@ internal static class FieldCollector
         IReadOnlyList<DirectiveNode> directives,
         IReadOnlyDictionary<string, object?> variables)
     {
-        foreach (var directive in directives)
+        foreach (DirectiveNode directive in directives)
         {
             if (directive.Name is not ("skip" or "include"))
             {
                 continue;
             }
 
-            var ifArg = directive.Arguments.FirstOrDefault(a => a.Name == "if");
+            ArgumentNode? ifArg = null;
+            foreach (ArgumentNode argument in directive.Arguments)
+            {
+                if (argument.Name == "if")
+                {
+                    ifArg = argument;
+                    break;
+                }
+            }
+
             if (ifArg is null)
             {
                 continue;
             }
 
-            var conditionValue = ValueCoercer.EvaluateAstValue(
+            object? conditionValue = ValueCoercer.EvaluateAstValue(
                 ifArg.Value,
-                ScalarTypes.Boolean.NonNull(),
+                NonNullBoolean,
                 variables,
                 $"@{directive.Name}(if:)");
 
-            var flag = conditionValue is true;
+            bool flag = conditionValue is true;
             if (directive.Name == "skip" && flag)
             {
                 return false;

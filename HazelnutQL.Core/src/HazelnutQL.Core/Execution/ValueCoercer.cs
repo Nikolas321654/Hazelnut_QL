@@ -9,23 +9,60 @@ namespace HazelnutQL.Core.Execution;
 
 internal static class ValueCoercer
 {
+    private const int MaxValueDepth = 128;
+
     public static IGraphQLType? ResolveTypeNode(Schema.Schema schema, TypeNode typeNode)
     {
-        return typeNode switch
-        {
-            NamedTypeNode named => schema.GetType(named.Name),
-            ListTypeNode list => ResolveTypeNode(schema, list.ElementType) is { } elem
-                ? new ListType(elem)
-                : null,
-            NonNullTypeNode nonNull => ResolveTypeNode(schema, nonNull.InnerType) is { } inner && inner is not NonNullType
-                ? new NonNullType(inner)
-                : null,
-            _ => null
-        };
+        ArgumentNullException.ThrowIfNull(schema);
+        ArgumentNullException.ThrowIfNull(typeNode);
+        return schema.ResolveType(typeNode);
     }
 
     public static object? CoerceRuntimeValue(IGraphQLType targetType, object? rawValue, string contextName)
     {
+        return CoerceRuntimeValueCore(targetType, rawValue, contextName, 0);
+    }
+
+    public static object? EvaluateAstValue(
+        ValueNode valueNode,
+        IGraphQLType? expectedType,
+        IReadOnlyDictionary<string, object?> variables,
+        string contextName)
+    {
+        return EvaluateAstValueCore(valueNode, expectedType, variables, contextName, 0);
+    }
+
+    public static bool TryEvaluateArgumentValue(
+        ValueNode valueNode,
+        IGraphQLType expectedType,
+        IReadOnlyDictionary<string, object?> variables,
+        string contextName,
+        out object? coercedValue)
+    {
+        if (valueNode is VariableNode varNode && !variables.ContainsKey(varNode.Name))
+        {
+            coercedValue = null;
+            return false;
+        }
+
+        coercedValue = EvaluateAstValueCore(valueNode, expectedType, variables, contextName, 0);
+        return true;
+    }
+
+    internal static bool IsNull(object? value) =>
+        value is null or JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined };
+
+    private static object? CoerceRuntimeValueCore(
+        IGraphQLType targetType,
+        object? rawValue,
+        string contextName,
+        int depth)
+    {
+        if (depth > MaxValueDepth)
+        {
+            throw new FormatException($"Value for '{contextName}' exceeds maximum nesting depth of {MaxValueDepth}.");
+        }
+
         if (targetType is NonNullType nonNull)
         {
             if (IsNull(rawValue))
@@ -33,7 +70,7 @@ internal static class ValueCoercer
                 throw new FormatException($"Expected non-null value for '{contextName}' of type '{targetType.Name}'.");
             }
 
-            return CoerceRuntimeValue(nonNull.InnerType, rawValue, contextName);
+            return CoerceRuntimeValueCore(nonNull.InnerType, rawValue, contextName, depth);
         }
 
         if (IsNull(rawValue))
@@ -47,24 +84,30 @@ internal static class ValueCoercer
                 return scalar.ParseValue(rawValue);
 
             case ListType list:
-                return CoerceList(list.ElementType, rawValue!, contextName);
+                return CoerceList(list.ElementType, rawValue!, contextName, depth);
 
             default:
                 throw new FormatException($"Type '{targetType.Name}' cannot be used as an input type for '{contextName}'.");
         }
     }
 
-    public static object? EvaluateAstValue(
+    private static object? EvaluateAstValueCore(
         ValueNode valueNode,
         IGraphQLType? expectedType,
         IReadOnlyDictionary<string, object?> variables,
-        string contextName)
+        string contextName,
+        int depth)
     {
+        if (depth > MaxValueDepth)
+        {
+            throw new FormatException($"Value for '{contextName}' exceeds maximum nesting depth of {MaxValueDepth}.");
+        }
+
         if (valueNode is VariableNode varNode)
         {
-            variables.TryGetValue(varNode.Name, out var varValue);
+            variables.TryGetValue(varNode.Name, out object? varValue);
             return expectedType is not null
-                ? CoerceRuntimeValue(expectedType, varValue, contextName)
+                ? CoerceRuntimeValueCore(expectedType, varValue, contextName, depth + 1)
                 : varValue;
         }
 
@@ -78,93 +121,140 @@ internal static class ValueCoercer
             return null;
         }
 
-        var effectiveType = expectedType is NonNullType nn ? nn.InnerType : expectedType;
+        IGraphQLType? effectiveType = expectedType is NonNullType nn ? nn.InnerType : expectedType;
 
         if (effectiveType is ListType listType)
         {
             if (valueNode is ListValueNode listNode)
             {
-                var items = new List<object?>(listNode.Values.Count);
-                foreach (var item in listNode.Values)
+                List<object?> items = new(listNode.Values.Count);
+                foreach (ValueNode item in listNode.Values)
                 {
-                    items.Add(EvaluateAstValue(item, listType.ElementType, variables, contextName));
+                    items.Add(EvaluateAstValueCore(item, listType.ElementType, variables, contextName, depth + 1));
                 }
 
                 return items;
             }
 
             // GraphQL spec: a single value can be coerced into a single-element list.
-            return new List<object?> { EvaluateAstValue(valueNode, listType.ElementType, variables, contextName) };
+            return new List<object?>
+            {
+                EvaluateAstValueCore(valueNode, listType.ElementType, variables, contextName, depth + 1)
+            };
         }
 
-        var raw = ExtractLiteral(valueNode);
         if (effectiveType is ScalarType scalar)
         {
-            return scalar.ParseValue(raw);
+            return scalar.ParseLiteral(valueNode);
         }
 
-        return raw;
+        if (effectiveType is null)
+        {
+            return ExtractUntypedLiteral(valueNode, depth);
+        }
+
+        throw new FormatException($"Type '{effectiveType.Name}' cannot be used as an input type for '{contextName}'.");
     }
 
-    private static List<object?> CoerceList(IGraphQLType elementType, object rawValue, string contextName)
+    private static List<object?> CoerceList(IGraphQLType elementType, object rawValue, string contextName, int depth)
     {
         if (rawValue is JsonElement json)
         {
             if (json.ValueKind == JsonValueKind.Array)
             {
-                var result = new List<object?>(json.GetArrayLength());
-                foreach (var elem in json.EnumerateArray())
+                List<object?> result = new(json.GetArrayLength());
+                foreach (JsonElement elem in json.EnumerateArray())
                 {
-                    result.Add(CoerceRuntimeValue(elementType, elem, contextName));
+                    result.Add(CoerceRuntimeValueCore(elementType, elem, contextName, depth + 1));
                 }
 
                 return result;
             }
 
-            return [CoerceRuntimeValue(elementType, json, contextName)];
+            return [CoerceRuntimeValueCore(elementType, json, contextName, depth + 1)];
         }
 
-        if (rawValue is IEnumerable enumerable and not string and not IDictionary)
+        if (rawValue is IEnumerable enumerable
+            and not string
+            and not IDictionary
+            and not IEnumerable<KeyValuePair<string, object?>>)
         {
-            var result = new List<object?>();
-            foreach (var elem in enumerable)
+            List<object?> result = [];
+            foreach (object? elem in enumerable)
             {
-                result.Add(CoerceRuntimeValue(elementType, elem, contextName));
+                result.Add(CoerceRuntimeValueCore(elementType, elem, contextName, depth + 1));
             }
 
             return result;
         }
 
-        return [CoerceRuntimeValue(elementType, rawValue, contextName)];
+        return [CoerceRuntimeValueCore(elementType, rawValue, contextName, depth + 1)];
     }
 
-    private static object? ExtractLiteral(ValueNode node)
+    private static object? ExtractUntypedLiteral(ValueNode node, int depth)
     {
-        return node switch
+        if (depth > MaxValueDepth)
         {
-            IntValueNode i => long.Parse(i.Value, CultureInfo.InvariantCulture),
-            FloatValueNode f => ParseFloatLiteral(f.Value),
-            StringValueNode s => s.Value,
-            BooleanValueNode b => b.Value,
-            EnumValueNode e => e.Value,
-            NullValueNode => null,
-            ListValueNode list => list.Values.Select(ExtractLiteral).ToList(),
-            ObjectValueNode obj => obj.Fields.ToDictionary(f => f.Name, f => ExtractLiteral(f.Value), StringComparer.Ordinal),
-            _ => throw new FormatException($"Unsupported AST value node '{node.GetType().Name}'.")
-        };
+            throw new FormatException($"Literal value exceeds maximum nesting depth of {MaxValueDepth}.");
+        }
+
+        switch (node)
+        {
+            case IntValueNode i:
+                return long.TryParse(i.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)
+                    ? parsed
+                    : throw new FormatException($"Int value '{i.Value}' is out of range.");
+
+            case FloatValueNode f:
+                return ParseFloatLiteral(f.Value);
+
+            case StringValueNode s:
+                return s.Value;
+
+            case BooleanValueNode b:
+                return b.Value;
+
+            case EnumValueNode e:
+                return e.Value;
+
+            case NullValueNode:
+                return null;
+
+            case ListValueNode list:
+            {
+                List<object?> items = new(list.Values.Count);
+                foreach (ValueNode item in list.Values)
+                {
+                    items.Add(ExtractUntypedLiteral(item, depth + 1));
+                }
+
+                return items;
+            }
+
+            case ObjectValueNode obj:
+            {
+                Dictionary<string, object?> dict = new(obj.Fields.Count, StringComparer.Ordinal);
+                foreach (ObjectFieldNode field in obj.Fields)
+                {
+                    dict[field.Name] = ExtractUntypedLiteral(field.Value, depth + 1);
+                }
+
+                return dict;
+            }
+
+            default:
+                throw new FormatException($"Unsupported AST value node '{node.GetType().Name}'.");
+        }
     }
 
     private static double ParseFloatLiteral(string lexeme)
     {
-        double value = double.Parse(lexeme, NumberStyles.Float, CultureInfo.InvariantCulture);
-        if (!double.IsFinite(value))
+        if (!double.TryParse(lexeme, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+            || !double.IsFinite(value))
         {
             throw new FormatException($"Float value '{lexeme}' is out of range.");
         }
 
         return value;
     }
-
-    private static bool IsNull(object? value) =>
-        value is null or JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined };
 }

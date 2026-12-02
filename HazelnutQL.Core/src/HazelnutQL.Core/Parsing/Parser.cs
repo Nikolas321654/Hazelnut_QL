@@ -1,6 +1,7 @@
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
 using HazelnutQL.Core.Parsing.Lexer;
+using LexerScanner = HazelnutQL.Core.Parsing.Lexer.Lexer;
 
 namespace HazelnutQL.Core.Parsing;
 
@@ -8,7 +9,7 @@ public class Parser
 {
     public const int DefaultMaxDepth = 64;
 
-    private readonly global::HazelnutQL.Core.Parsing.Lexer.Lexer _lexer;
+    private readonly LexerScanner _lexer;
     private readonly int _maxDepth;
     private Token _current;
     private int _lastEnd;
@@ -17,7 +18,7 @@ public class Parser
     public Parser(string source, int maxDepth = DefaultMaxDepth)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDepth);
-        _lexer = new global::HazelnutQL.Core.Parsing.Lexer.Lexer(source);
+        _lexer = new LexerScanner(source);
         _maxDepth = maxDepth;
         _current = _lexer.NextToken();
     }
@@ -227,7 +228,7 @@ public class Parser
         }
 
         NamedTypeNode? typeCondition = null;
-        if (_current.TokenKind == TokenKind.Name)
+        if (_current.TokenKind == TokenKind.Name && _current.Value == "on")
         {
             Advance(); // 'on'
             typeCondition = ParseNamedType();
@@ -372,7 +373,7 @@ public class Parser
             values.Add(ParseValue(isConst));
         }
 
-        Advance();
+        Expect(TokenKind.BracketR);
         ExitNesting();
         return new ListValueNode { Values = values, Location = Span(start) };
     }
@@ -392,7 +393,7 @@ public class Parser
             fields.Add(new ObjectFieldNode { Name = name, Value = ParseValue(isConst), Location = Span(fieldStart) });
         }
 
-        Advance();
+        Expect(TokenKind.BraceR);
         ExitNesting();
         return new ObjectValueNode { Fields = fields, Location = Span(start) };
     }

@@ -8,19 +8,32 @@ using HazelnutQL.Core.Validation.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
 
+public enum DirectiveLocation
+{
+    Query,
+    Mutation,
+    Field,
+    FragmentDefinition,
+    FragmentSpread,
+    InlineFragment,
+    VariableDefinition
+}
+
 public class ValidationContext
 {
     private const int DefaultMaxDepth = 256;
 
     private readonly List<GraphQLError> _errors = [];
-    private readonly Stack<IGraphQLType?> _typeStack = new();
-    private readonly Stack<FieldDefinition?> _fieldStack = new();
+    private readonly List<IGraphQLType?> _typeStack = [];
+    private readonly List<FieldDefinition?> _fieldStack = [];
+    private readonly HashSet<SourceLocation> _reportedDepthLocations = [];
     private readonly int _maxDepth;
 
     public ValidationContext(Schema.Schema schema, DocumentNode document, int maxDepth = DefaultMaxDepth)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(document);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDepth);
         Schema = schema;
         Document = document;
         _maxDepth = maxDepth;
@@ -45,52 +58,33 @@ public class ValidationContext
 
     public DocumentNode Document { get; }
 
+    public int MaxDepth => _maxDepth;
+
     public IReadOnlyDictionary<string, FragmentDefinitionNode> Fragments { get; }
 
     public IReadOnlyList<GraphQLError> Errors => _errors;
 
-    public IGraphQLType? CurrentType => _typeStack.Count > 0 ? _typeStack.Peek() : null;
+    public IGraphQLType? CurrentType => _typeStack.Count > 0 ? _typeStack[^1] : null;
 
-    public IGraphQLType? ParentType
-    {
-        get
-        {
-            if (_typeStack.Count < 2)
-            {
-                return null;
-            }
+    public IGraphQLType? ParentType => _typeStack.Count >= 2 ? _typeStack[^2] : null;
 
-            IGraphQLType? top = _typeStack.Pop();
-            IGraphQLType? parent = _typeStack.Peek();
-            _typeStack.Push(top);
+    public FieldDefinition? CurrentField => _fieldStack.Count > 0 ? _fieldStack[^1] : null;
 
-            return parent;
-        }
-    }
-
-    public FieldDefinition? CurrentField => _fieldStack.Count > 0 ? _fieldStack.Peek() : null;
+    public DirectiveLocation? CurrentDirectiveLocation { get; private set; }
 
     public void ReportError(string message, SourceLocation location)
     {
         _errors.Add(new GraphQLError(message, [location]));
     }
 
-    public static IGraphQLType? Unwrap(IGraphQLType? type)
+    public static IGraphQLType? Unwrap(IGraphQLType? type) =>
+        type is null ? null : HazelnutQL.Core.Schema.Schema.Unwrap(type);
+
+    public IGraphQLType? ResolveTypeNode(TypeNode typeNode)
     {
-        while (type is NonNullType or ListType)
-        {
-            type = type switch
-            {
-                NonNullType nn => nn.InnerType,
-                ListType list => list.ElementType,
-                _ => type
-            };
-        }
-
-        return type;
+        ArgumentNullException.ThrowIfNull(typeNode);
+        return Schema.ResolveType(typeNode, _maxDepth);
     }
-
-    public IGraphQLType? ResolveTypeNode(TypeNode typeNode) => ValueCoercer.ResolveTypeNode(Schema, typeNode);
 
     public void Walk(IASTVisitor visitor)
     {
@@ -117,23 +111,24 @@ public class ValidationContext
         }
 
         ObjectType? rootType = op.Operation == OperationType.Query ? Schema.Query : Schema.Mutation;
-        _typeStack.Push(rootType);
+        _typeStack.Add(rootType);
         visitor.EnterOperation(op, this);
 
         foreach (VariableDefinitionNode varDef in op.VariableDefinitions)
         {
             visitor.EnterVariableDefinition(varDef, this);
+            WalkDirectives(varDef.Directives, DirectiveLocation.VariableDefinition, visitor);
         }
 
-        foreach (DirectiveNode directive in op.Directives)
-        {
-            WalkDirective(directive, visitor);
-        }
+        DirectiveLocation opLocation = op.Operation == OperationType.Query
+            ? DirectiveLocation.Query
+            : DirectiveLocation.Mutation;
+        WalkDirectives(op.Directives, opLocation, visitor);
 
         WalkSelectionSet(op.SelectionSet, visitor, depth + 1);
 
         visitor.LeaveOperation(op, this);
-        _typeStack.Pop();
+        _typeStack.RemoveAt(_typeStack.Count - 1);
     }
 
     private void WalkFragmentDefinition(FragmentDefinitionNode frag, IASTVisitor visitor, int depth)
@@ -144,18 +139,15 @@ public class ValidationContext
         }
 
         IGraphQLType? fragType = Schema.GetType(frag.TypeCondition.Name);
-        _typeStack.Push(fragType);
+        _typeStack.Add(fragType);
         visitor.EnterFragmentDefinition(frag, this);
 
-        foreach (DirectiveNode directive in frag.Directives)
-        {
-            WalkDirective(directive, visitor);
-        }
+        WalkDirectives(frag.Directives, DirectiveLocation.FragmentDefinition, visitor);
 
         WalkSelectionSet(frag.SelectionSet, visitor, depth + 1);
 
         visitor.LeaveFragmentDefinition(frag, this);
-        _typeStack.Pop();
+        _typeStack.RemoveAt(_typeStack.Count - 1);
     }
 
     private void WalkSelectionSet(SelectionSetNode selectionSet, IASTVisitor visitor, int depth)
@@ -174,11 +166,7 @@ public class ValidationContext
                     break;
                 case FragmentSpreadNode spread:
                     visitor.EnterFragmentSpread(spread, this);
-                    foreach (DirectiveNode directive in spread.Directives)
-                    {
-                        WalkDirective(directive, visitor);
-                    }
-
+                    WalkDirectives(spread.Directives, DirectiveLocation.FragmentSpread, visitor);
                     break;
                 case InlineFragmentNode inline:
                     WalkInlineFragment(inline, visitor, depth + 1);
@@ -202,8 +190,8 @@ public class ValidationContext
             obj.Fields.TryGetValue(field.Name, out fieldDef);
         }
 
-        _fieldStack.Push(fieldDef);
-        _typeStack.Push(fieldDef?.Type);
+        _fieldStack.Add(fieldDef);
+        _typeStack.Add(fieldDef?.Type);
 
         visitor.EnterField(field, this);
 
@@ -212,10 +200,7 @@ public class ValidationContext
             visitor.EnterArgument(arg, this);
         }
 
-        foreach (DirectiveNode directive in field.Directives)
-        {
-            WalkDirective(directive, visitor);
-        }
+        WalkDirectives(field.Directives, DirectiveLocation.Field, visitor);
 
         if (field.SelectionSet is not null)
         {
@@ -223,8 +208,8 @@ public class ValidationContext
         }
 
         visitor.LeaveField(field, this);
-        _typeStack.Pop();
-        _fieldStack.Pop();
+        _typeStack.RemoveAt(_typeStack.Count - 1);
+        _fieldStack.RemoveAt(_fieldStack.Count - 1);
     }
 
     private void WalkInlineFragment(InlineFragmentNode inline, IASTVisitor visitor, int depth)
@@ -238,18 +223,40 @@ public class ValidationContext
             ? Schema.GetType(inline.TypeCondition.Name)
             : CurrentType;
 
-        _typeStack.Push(nextType);
+        _typeStack.Add(nextType);
         visitor.EnterInlineFragment(inline, this);
 
-        foreach (DirectiveNode directive in inline.Directives)
-        {
-            WalkDirective(directive, visitor);
-        }
+        WalkDirectives(inline.Directives, DirectiveLocation.InlineFragment, visitor);
 
         WalkSelectionSet(inline.SelectionSet, visitor, depth + 1);
 
         visitor.LeaveInlineFragment(inline, this);
-        _typeStack.Pop();
+        _typeStack.RemoveAt(_typeStack.Count - 1);
+    }
+
+    private void WalkDirectives(
+        IReadOnlyList<DirectiveNode> directives,
+        DirectiveLocation location,
+        IASTVisitor visitor)
+    {
+        if (directives.Count == 0)
+        {
+            return;
+        }
+
+        DirectiveLocation? previous = CurrentDirectiveLocation;
+        CurrentDirectiveLocation = location;
+        try
+        {
+            foreach (DirectiveNode directive in directives)
+            {
+                WalkDirective(directive, visitor);
+            }
+        }
+        finally
+        {
+            CurrentDirectiveLocation = previous;
+        }
     }
 
     private void WalkDirective(DirectiveNode directive, IASTVisitor visitor)
@@ -268,7 +275,11 @@ public class ValidationContext
             return true;
         }
 
-        ReportError($"Query exceeds maximum validation nesting depth of {_maxDepth}.", location);
+        if (_reportedDepthLocations.Add(location))
+        {
+            ReportError($"Query exceeds maximum validation nesting depth of {_maxDepth}.", location);
+        }
+
         return false;
     }
 }

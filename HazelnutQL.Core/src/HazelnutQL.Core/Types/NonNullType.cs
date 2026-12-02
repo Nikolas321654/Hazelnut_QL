@@ -2,7 +2,7 @@ using HazelnutQL.Core.Schema.Interfaces;
 
 namespace HazelnutQL.Core.Schema;
 
-public class NonNullType : IInputType, IOutputType
+public class NonNullType : IGraphQLType
 {
     public NonNullType(IGraphQLType innerType)
     {

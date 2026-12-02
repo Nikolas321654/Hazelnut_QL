@@ -1,10 +1,12 @@
-using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.AST;
+using HazelnutQL.Core.Execution;
 
 namespace HazelnutQL.Core.Validation;
 
 public class ValidationEngine
 {
+    internal static readonly ValidationEngine Default = new();
+
     private readonly IReadOnlyList<IValidationRule> _rules;
 
     public ValidationEngine(IEnumerable<IValidationRule>? rules = null)
@@ -14,10 +16,13 @@ public class ValidationEngine
 
     public static IReadOnlyList<IValidationRule> DefaultRules() =>
     [
+        new OperationDefinitionsRule(),
         new NoFragmentCyclesRule(),
         new KnownTypeNamesRule(),
         new LeafFieldSelectionsRule(),
-        new VariablesRule()
+        new VariablesRule(),
+        new ValuesOfCorrectTypeRule(),
+        new OverlappingFieldsCanBeMergedRule()
     ];
 
     public IReadOnlyList<GraphQLError> Validate(Schema.Schema schema, DocumentNode document)
@@ -25,7 +30,7 @@ public class ValidationEngine
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(document);
 
-        var context = new ValidationContext(schema, document);
+        ValidationContext context = new(schema, document);
 
         if (!document.Definitions.OfType<OperationDefinitionNode>().Any())
         {
@@ -33,7 +38,7 @@ public class ValidationEngine
             return context.Errors;
         }
 
-        foreach (var rule in _rules)
+        foreach (IValidationRule rule in _rules)
         {
             rule.Validate(context);
         }

@@ -1,5 +1,6 @@
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Schema;
+using HazelnutQL.Core.Schema.Interfaces;
 using HazelnutQL.Core.Validation.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
@@ -14,7 +15,10 @@ public class LeafFieldSelectionsRule : IValidationRule, IASTVisitor
 
     public void EnterField(FieldNode node, ValidationContext context)
     {
-        var parentNamed = ValidationContext.Unwrap(context.ParentType);
+        ArgumentNullException.ThrowIfNull(node);
+        ArgumentNullException.ThrowIfNull(context);
+
+        IGraphQLType? parentNamed = ValidationContext.Unwrap(context.ParentType);
         if (parentNamed is null)
         {
             return;
@@ -33,7 +37,7 @@ public class LeafFieldSelectionsRule : IValidationRule, IASTVisitor
             return;
         }
 
-        if (!obj.Fields.TryGetValue(node.Name, out var fieldDef))
+        if (!obj.Fields.TryGetValue(node.Name, out FieldDefinition? fieldDef))
         {
             context.ReportError($"Cannot query field '{node.Name}' on type '{obj.Name}'.", node.Location);
             return;
@@ -41,7 +45,7 @@ public class LeafFieldSelectionsRule : IValidationRule, IASTVisitor
 
         ValidateArguments(node, fieldDef, context);
 
-        var fieldNamed = ValidationContext.Unwrap(fieldDef.Type);
+        IGraphQLType fieldNamed = Schema.Schema.Unwrap(fieldDef.Type);
         switch (fieldNamed)
         {
             case ScalarType when node.SelectionSet is not null:
@@ -60,8 +64,8 @@ public class LeafFieldSelectionsRule : IValidationRule, IASTVisitor
 
     private static void ValidateArguments(FieldNode node, FieldDefinition fieldDef, ValidationContext context)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var arg in node.Arguments)
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        foreach (ArgumentNode arg in node.Arguments)
         {
             if (!seen.Add(arg.Name))
             {
@@ -75,7 +79,7 @@ public class LeafFieldSelectionsRule : IValidationRule, IASTVisitor
             }
         }
 
-        foreach (var requiredArg in fieldDef.Arguments.Values)
+        foreach (ArgumentDefinition requiredArg in fieldDef.Arguments.Values)
         {
             if (requiredArg.Type is NonNullType && !requiredArg.HasDefaultValue && !seen.Contains(requiredArg.Name))
             {

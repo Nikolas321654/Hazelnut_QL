@@ -1,5 +1,6 @@
-using HazelnutQL.Core.Parsing;
 using HazelnutQL.Core.AST;
+using HazelnutQL.Core.AST.Interfaces;
+using HazelnutQL.Core.Parsing;
 using HazelnutQL.Core.Validation;
 
 namespace HazelnutQL.Core.Execution;
@@ -13,8 +14,8 @@ public class GraphQLEngine
         ValidationEngine? validationEngine = null,
         ExecutionEngine? executionEngine = null)
     {
-        _validationEngine = validationEngine ?? new ValidationEngine();
-        _executionEngine = executionEngine ?? new ExecutionEngine();
+        _validationEngine = validationEngine ?? ValidationEngine.Default;
+        _executionEngine = executionEngine ?? ExecutionEngine.Default;
     }
 
     public async Task<ExecutionResult> ExecuteAsync(
@@ -26,6 +27,7 @@ public class GraphQLEngine
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(query);
+        cancellationToken.ThrowIfCancellationRequested();
 
         DocumentNode document;
         try
@@ -41,7 +43,7 @@ public class GraphQLEngine
             };
         }
 
-        var validationErrors = _validationEngine.Validate(schema, document);
+        IReadOnlyList<GraphQLError> validationErrors = _validationEngine.Validate(schema, document);
         if (validationErrors.Count > 0)
         {
             return new ExecutionResult
@@ -51,7 +53,7 @@ public class GraphQLEngine
             };
         }
 
-        var (operation, opError) = SelectOperation(document, operationName);
+        (OperationDefinitionNode? operation, GraphQLError? opError) = SelectOperation(document, operationName);
         if (opError is not null || operation is null)
         {
             return new ExecutionResult
@@ -61,7 +63,7 @@ public class GraphQLEngine
             };
         }
 
-        var coercionResult = VariableCoercer.Coerce(schema, operation, variables);
+        VariableCoercionResult coercionResult = VariableCoercer.Coerce(schema, operation, variables);
         if (coercionResult.HasErrors)
         {
             return new ExecutionResult
@@ -83,7 +85,15 @@ public class GraphQLEngine
         DocumentNode document,
         string? operationName)
     {
-        var operations = document.Definitions.OfType<OperationDefinitionNode>().ToList();
+        List<OperationDefinitionNode> operations = [];
+        foreach (IDefinitionNode definition in document.Definitions)
+        {
+            if (definition is OperationDefinitionNode op)
+            {
+                operations.Add(op);
+            }
+        }
+
         if (operations.Count == 0)
         {
             return (null, new GraphQLError("Document does not contain any operations.", [document.Location]));
@@ -99,7 +109,16 @@ public class GraphQLEngine
             return (null, new GraphQLError("Must provide operation name if query contains multiple operations.", [document.Location]));
         }
 
-        var matching = operations.FirstOrDefault(o => string.Equals(o.Name, operationName, StringComparison.Ordinal));
+        OperationDefinitionNode? matching = null;
+        foreach (OperationDefinitionNode op in operations)
+        {
+            if (string.Equals(op.Name, operationName, StringComparison.Ordinal))
+            {
+                matching = op;
+                break;
+            }
+        }
+
         if (matching is null)
         {
             return (null, new GraphQLError($"Unknown operation named '{operationName}'.", [document.Location]));
