@@ -9,8 +9,4 @@
         <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     </PropertyGroup>
 
-    <ItemGroup>
-      <Folder Include="src\HazelnutQL.Core\AST\" />
-    </ItemGroup>
-
 </Project>
