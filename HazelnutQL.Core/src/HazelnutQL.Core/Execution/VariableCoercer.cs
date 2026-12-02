@@ -21,12 +21,12 @@ public class VariableCoercer
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(operation);
 
-        var coerced = new Dictionary<string, object?>(StringComparer.Ordinal);
-        var errors = new List<GraphQLError>();
+        Dictionary<string, object?> coerced = new(StringComparer.Ordinal);
+        List<GraphQLError> errors = [];
 
-        foreach (var varDef in operation.VariableDefinitions)
+        foreach (VariableDefinitionNode varDef in operation.VariableDefinitions)
         {
-            var targetType = ValueCoercer.ResolveTypeNode(schema, varDef.Type);
+            IGraphQLType? targetType = schema.ResolveType(varDef.Type);
             if (targetType is null || !Schema.Schema.IsInputType(targetType))
             {
                 errors.Add(new GraphQLError(
@@ -36,7 +36,7 @@ public class VariableCoercer
             }
 
             object? rawValue = null;
-            var hasValue = rawVariables is not null && rawVariables.TryGetValue(varDef.Name, out rawValue);
+            bool hasValue = rawVariables is not null && rawVariables.TryGetValue(varDef.Name, out rawValue);
             if (!hasValue)
             {
                 if (varDef.DefaultValue is not null)
