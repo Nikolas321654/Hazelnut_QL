@@ -1,4 +1,5 @@
 using HazelnutQL.Core.AST;
+using HazelnutQL.Core.AST.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
 
@@ -11,6 +12,13 @@ public class NoFragmentCyclesRule : IValidationRule
         Black
     }
 
+    private sealed class DfsFrame(string fragmentName, List<FragmentSpreadNode> spreads)
+    {
+        public string FragmentName { get; } = fragmentName;
+        public List<FragmentSpreadNode> Spreads { get; } = spreads;
+        public int NextIndex { get; set; }
+    }
+
     public void Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -20,78 +28,94 @@ public class NoFragmentCyclesRule : IValidationRule
             return;
         }
 
-        var colors = new Dictionary<string, VisitColor>(StringComparer.Ordinal);
-        foreach (var name in context.Fragments.Keys)
+        Dictionary<string, VisitColor> colors = new(context.Fragments.Count, StringComparer.Ordinal);
+        foreach (string name in context.Fragments.Keys)
         {
             colors[name] = VisitColor.White;
         }
 
-        foreach (var fragment in context.Fragments.Values)
-        {
-            if (colors[fragment.Name] == VisitColor.White)
-            {
-                DetectCycle(fragment, context, colors);
-            }
-        }
-    }
+        Stack<DfsFrame> dfsStack = new();
 
-    private static void DetectCycle(
-        FragmentDefinitionNode fragment,
-        ValidationContext context,
-        Dictionary<string, VisitColor> colors)
-    {
-        colors[fragment.Name] = VisitColor.Gray;
-
-        foreach (var spread in CollectSpreads(fragment.SelectionSet))
+        foreach (FragmentDefinitionNode fragment in context.Fragments.Values)
         {
-            if (!context.Fragments.TryGetValue(spread.Name, out var target))
+            if (colors[fragment.Name] != VisitColor.White)
             {
                 continue;
             }
 
-            switch (colors[target.Name])
-            {
-                case VisitColor.Gray:
-                    context.ReportError(
-                        $"Cannot spread fragment '{spread.Name}' within itself (fragment cycle detected).",
-                        spread.Location);
-                    break;
+            colors[fragment.Name] = VisitColor.Gray;
+            dfsStack.Push(new DfsFrame(fragment.Name, CollectSpreadsBounded(fragment.SelectionSet, context.MaxDepth)));
 
-                case VisitColor.White:
-                    DetectCycle(target, context, colors);
-                    break;
+            while (dfsStack.Count > 0)
+            {
+                DfsFrame frame = dfsStack.Peek();
+                if (frame.NextIndex >= frame.Spreads.Count)
+                {
+                    colors[frame.FragmentName] = VisitColor.Black;
+                    dfsStack.Pop();
+                    continue;
+                }
+
+                FragmentSpreadNode spread = frame.Spreads[frame.NextIndex++];
+                if (!context.Fragments.TryGetValue(spread.Name, out FragmentDefinitionNode? target))
+                {
+                    continue;
+                }
+
+                switch (colors[target.Name])
+                {
+                    case VisitColor.Gray:
+                        context.ReportError(
+                            $"Cannot spread fragment '{spread.Name}' within itself (fragment cycle detected).",
+                            spread.Location);
+                        break;
+
+                    case VisitColor.White:
+                        colors[target.Name] = VisitColor.Gray;
+                        dfsStack.Push(new DfsFrame(target.Name, CollectSpreadsBounded(target.SelectionSet, context.MaxDepth)));
+                        break;
+                }
             }
         }
-
-        colors[fragment.Name] = VisitColor.Black;
     }
 
-    private static IEnumerable<FragmentSpreadNode> CollectSpreads(SelectionSetNode selectionSet)
+    private static List<FragmentSpreadNode> CollectSpreadsBounded(SelectionSetNode rootSelectionSet, int maxDepth)
     {
-        foreach (var selection in selectionSet.Selections)
+        List<FragmentSpreadNode> spreads = [];
+        Stack<(SelectionSetNode Set, int Depth)> stack = new();
+        stack.Push((rootSelectionSet, 0));
+
+        while (stack.Count > 0)
         {
-            switch (selection)
+            (SelectionSetNode currentSet, int depth) = stack.Pop();
+            if (depth > maxDepth)
             {
-                case FragmentSpreadNode spread:
-                    yield return spread;
-                    break;
+                continue;
+            }
 
-                case FieldNode { SelectionSet: not null } field:
-                    foreach (var nested in CollectSpreads(field.SelectionSet))
-                    {
-                        yield return nested;
-                    }
+            IReadOnlyList<ISelectionNode> selections = currentSet.Selections;
+            for (int i = selections.Count - 1; i >= 0; i--)
+            {
+                switch (selections[i])
+                {
+                    case FieldNode { SelectionSet: not null } field:
+                        stack.Push((field.SelectionSet, depth + 1));
+                        break;
+                    case InlineFragmentNode inline:
+                        stack.Push((inline.SelectionSet, depth + 1));
+                        break;
+                }
+            }
 
-                    break;
-
-                case InlineFragmentNode inline:
-                    foreach (var nested in CollectSpreads(inline.SelectionSet))
-                    {
-                        yield return nested;
-                    }
-
-                    break;
+            for (int i = 0; i < selections.Count; i++)
+            {
+                if (selections[i] is FragmentSpreadNode spread)
+                {
+                    spreads.Add(spread);
+                }
             }
         }
+
+        return spreads;
     }
 }

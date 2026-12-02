@@ -1,4 +1,5 @@
 using HazelnutQL.Core.AST;
+using HazelnutQL.Core.AST.Interfaces;
 using HazelnutQL.Core.Schema;
 using HazelnutQL.Core.Schema.Interfaces;
 
@@ -6,36 +7,83 @@ namespace HazelnutQL.Core.Validation;
 
 public class VariablesRule : IValidationRule
 {
+    private static readonly NonNullType NonNullBoolean = new(ScalarTypes.Boolean);
+
     public void Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        foreach (var op in context.Document.Definitions.OfType<OperationDefinitionNode>())
+        HashSet<string> globallyVisitedFragments = new(StringComparer.Ordinal);
+
+        foreach (IDefinitionNode def in context.Document.Definitions)
         {
-            ValidateOperation(op, context);
+            if (def is OperationDefinitionNode op)
+            {
+                ValidateOperation(op, context, globallyVisitedFragments);
+            }
+        }
+
+        if (globallyVisitedFragments.Count < context.Fragments.Count)
+        {
+            Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> emptyDeclared =
+                new(StringComparer.Ordinal);
+            HashSet<string> unusedVars = new(StringComparer.Ordinal);
+
+            foreach (FragmentDefinitionNode frag in context.Fragments.Values)
+            {
+                if (!globallyVisitedFragments.Add(frag.Name))
+                {
+                    continue;
+                }
+
+                CheckDirectives(frag.Directives, emptyDeclared, unusedVars, context, 0);
+                IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
+                TraverseSelectionSet(
+                    frag.SelectionSet,
+                    fragType,
+                    emptyDeclared,
+                    unusedVars,
+                    globallyVisitedFragments,
+                    context,
+                    0);
+            }
         }
     }
 
-    private static void ValidateOperation(OperationDefinitionNode op, ValidationContext context)
+    private static void ValidateOperation(
+        OperationDefinitionNode op,
+        ValidationContext context,
+        HashSet<string> globallyVisitedFragments)
     {
-        var declared = new Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)>(StringComparer.Ordinal);
-        foreach (var varDef in op.VariableDefinitions)
+        Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> declared =
+            new(StringComparer.Ordinal);
+        foreach (VariableDefinitionNode varDef in op.VariableDefinitions)
         {
-            var resolved = context.ResolveTypeNode(varDef.Type);
+            IGraphQLType? resolved = context.ResolveTypeNode(varDef.Type);
             if (!declared.TryAdd(varDef.Name, (varDef, resolved)))
             {
                 context.ReportError($"There can be only one variable named '${varDef.Name}'.", varDef.Location);
             }
         }
 
-        var usedVariables = new HashSet<string>(StringComparer.Ordinal);
-        var visitedFragments = new HashSet<string>(StringComparer.Ordinal);
-        var rootType = op.Operation == OperationType.Query ? context.Schema.Query : context.Schema.Mutation;
+        HashSet<string> usedVariables = new(StringComparer.Ordinal);
+        HashSet<string> visitedFragments = new(StringComparer.Ordinal);
+        ObjectType? rootType = op.Operation == OperationType.Query ? context.Schema.Query : context.Schema.Mutation;
 
-        CheckDirectives(op.Directives, declared, usedVariables, context);
-        TraverseSelectionSet(op.SelectionSet, rootType, declared, usedVariables, visitedFragments, context);
+        foreach (VariableDefinitionNode varDef in op.VariableDefinitions)
+        {
+            CheckDirectives(varDef.Directives, declared, usedVariables, context, 0);
+        }
 
-        foreach (var (name, (node, _)) in declared)
+        CheckDirectives(op.Directives, declared, usedVariables, context, 0);
+        TraverseSelectionSet(op.SelectionSet, rootType, declared, usedVariables, visitedFragments, context, 0);
+
+        foreach (string fragName in visitedFragments)
+        {
+            globallyVisitedFragments.Add(fragName);
+        }
+
+        foreach ((string name, (VariableDefinitionNode node, IGraphQLType? _)) in declared)
         {
             if (!usedVariables.Contains(name))
             {
@@ -50,54 +98,84 @@ public class VariablesRule : IValidationRule
         Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> declared,
         HashSet<string> usedVariables,
         HashSet<string> visitedFragments,
-        ValidationContext context)
+        ValidationContext context,
+        int depth)
     {
-        var parentNamed = ValidationContext.Unwrap(parentType);
+        if (depth > context.MaxDepth)
+        {
+            return;
+        }
 
-        foreach (var selection in selectionSet.Selections)
+        IGraphQLType? parentNamed = ValidationContext.Unwrap(parentType);
+
+        foreach (ISelectionNode selection in selectionSet.Selections)
         {
             switch (selection)
             {
                 case FieldNode field:
-                    CheckDirectives(field.Directives, declared, usedVariables, context);
+                    CheckDirectives(field.Directives, declared, usedVariables, context, depth);
                     FieldDefinition? fieldDef = null;
                     if (parentNamed is ObjectType obj)
                     {
                         obj.Fields.TryGetValue(field.Name, out fieldDef);
                     }
 
-                    foreach (var arg in field.Arguments)
+                    foreach (ArgumentNode arg in field.Arguments)
                     {
                         IGraphQLType? expectedType = null;
-                        if (fieldDef is not null && fieldDef.Arguments.TryGetValue(arg.Name, out var argDef))
+                        bool hasLocationDefault = false;
+                        if (fieldDef is not null && fieldDef.Arguments.TryGetValue(arg.Name, out ArgumentDefinition? argDef))
                         {
                             expectedType = argDef.Type;
+                            hasLocationDefault = argDef.HasDefaultValue && argDef.DefaultValue is not null;
                         }
 
-                        CheckValueVariables(arg.Value, expectedType, hasLocationDefault: false, declared, usedVariables, context);
+                        CheckValueVariables(arg.Value, expectedType, hasLocationDefault, declared, usedVariables, context, 0);
                     }
 
                     if (field.SelectionSet is not null)
                     {
-                        TraverseSelectionSet(field.SelectionSet, fieldDef?.Type, declared, usedVariables, visitedFragments, context);
+                        TraverseSelectionSet(
+                            field.SelectionSet,
+                            fieldDef?.Type,
+                            declared,
+                            usedVariables,
+                            visitedFragments,
+                            context,
+                            depth + 1);
                     }
 
                     break;
 
                 case InlineFragmentNode inline:
-                    CheckDirectives(inline.Directives, declared, usedVariables, context);
-                    var inlineType = inline.TypeCondition is not null
+                    CheckDirectives(inline.Directives, declared, usedVariables, context, depth);
+                    IGraphQLType? inlineType = inline.TypeCondition is not null
                         ? context.Schema.GetType(inline.TypeCondition.Name)
                         : parentType;
-                    TraverseSelectionSet(inline.SelectionSet, inlineType, declared, usedVariables, visitedFragments, context);
+                    TraverseSelectionSet(
+                        inline.SelectionSet,
+                        inlineType,
+                        declared,
+                        usedVariables,
+                        visitedFragments,
+                        context,
+                        depth + 1);
                     break;
 
                 case FragmentSpreadNode spread:
-                    CheckDirectives(spread.Directives, declared, usedVariables, context);
-                    if (visitedFragments.Add(spread.Name) && context.Fragments.TryGetValue(spread.Name, out var frag))
+                    CheckDirectives(spread.Directives, declared, usedVariables, context, depth);
+                    if (visitedFragments.Add(spread.Name) && context.Fragments.TryGetValue(spread.Name, out FragmentDefinitionNode? frag))
                     {
-                        var fragType = context.Schema.GetType(frag.TypeCondition.Name);
-                        TraverseSelectionSet(frag.SelectionSet, fragType, declared, usedVariables, visitedFragments, context);
+                        CheckDirectives(frag.Directives, declared, usedVariables, context, depth);
+                        IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
+                        TraverseSelectionSet(
+                            frag.SelectionSet,
+                            fragType,
+                            declared,
+                            usedVariables,
+                            visitedFragments,
+                            context,
+                            depth + 1);
                     }
 
                     break;
@@ -109,17 +187,17 @@ public class VariablesRule : IValidationRule
         IReadOnlyList<DirectiveNode> directives,
         Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> declared,
         HashSet<string> usedVariables,
-        ValidationContext context)
+        ValidationContext context,
+        int depth)
     {
-        IGraphQLType boolNonNull = ScalarTypes.Boolean.NonNull();
-        foreach (var directive in directives)
+        foreach (DirectiveNode directive in directives)
         {
-            foreach (var arg in directive.Arguments)
+            foreach (ArgumentNode arg in directive.Arguments)
             {
                 IGraphQLType? expected = directive.Name is "skip" or "include" && arg.Name == "if"
-                    ? boolNonNull
+                    ? NonNullBoolean
                     : null;
-                CheckValueVariables(arg.Value, expected, hasLocationDefault: false, declared, usedVariables, context);
+                CheckValueVariables(arg.Value, expected, hasLocationDefault: false, declared, usedVariables, context, depth);
             }
         }
     }
@@ -130,13 +208,19 @@ public class VariablesRule : IValidationRule
         bool hasLocationDefault,
         Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> declared,
         HashSet<string> usedVariables,
-        ValidationContext context)
+        ValidationContext context,
+        int depth)
     {
+        if (depth > context.MaxDepth)
+        {
+            return;
+        }
+
         switch (value)
         {
             case VariableNode varNode:
                 usedVariables.Add(varNode.Name);
-                if (!declared.TryGetValue(varNode.Name, out var info))
+                if (!declared.TryGetValue(varNode.Name, out (VariableDefinitionNode Node, IGraphQLType? Type) info))
                 {
                     context.ReportError($"Variable '${varNode.Name}' is not defined.", varNode.Location);
                     return;
@@ -144,7 +228,8 @@ public class VariablesRule : IValidationRule
 
                 if (info.Type is not null && expectedType is not null)
                 {
-                    var hasDefault = info.Node.DefaultValue is not null || hasLocationDefault;
+                    bool hasNonNullVarDefault = info.Node.DefaultValue is not null and not NullValueNode;
+                    bool hasDefault = hasNonNullVarDefault || hasLocationDefault;
                     if (!IsVariableUsageAllowed(info.Type, hasDefault, expectedType))
                     {
                         context.ReportError(
@@ -156,23 +241,20 @@ public class VariablesRule : IValidationRule
                 break;
 
             case ListValueNode list:
-                var elemType = expectedType is NonNullType nn ? nn.InnerType : expectedType;
-                if (elemType is ListType lt)
-                {
-                    elemType = lt.ElementType;
-                }
+                IGraphQLType? unwrapped = expectedType is NonNullType nn ? nn.InnerType : expectedType;
+                IGraphQLType? elemType = unwrapped is ListType lt ? lt.ElementType : null;
 
-                foreach (var item in list.Values)
+                foreach (ValueNode item in list.Values)
                 {
-                    CheckValueVariables(item, elemType, hasLocationDefault: false, declared, usedVariables, context);
+                    CheckValueVariables(item, elemType, hasLocationDefault: false, declared, usedVariables, context, depth + 1);
                 }
 
                 break;
 
             case ObjectValueNode obj:
-                foreach (var field in obj.Fields)
+                foreach (ObjectFieldNode field in obj.Fields)
                 {
-                    CheckValueVariables(field.Value, null, hasLocationDefault: false, declared, usedVariables, context);
+                    CheckValueVariables(field.Value, null, hasLocationDefault: false, declared, usedVariables, context, depth + 1);
                 }
 
                 break;
