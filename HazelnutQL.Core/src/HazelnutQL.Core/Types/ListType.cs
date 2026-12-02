@@ -2,7 +2,7 @@ using HazelnutQL.Core.Schema.Interfaces;
 
 namespace HazelnutQL.Core.Schema;
 
-public class ListType : IInputType, IOutputType
+public class ListType : IGraphQLType
 {
     public ListType(IGraphQLType elementType)
     {
