@@ -1,6 +1,6 @@
-using HazelnutQL.Core.HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
-using LexerType = HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer.Lexer;
+using HazelnutQL.Core.Parsing;
+using HazelnutQL.Core.Parsing.Lexer;
+using LexerType = HazelnutQL.Core.Parsing.Lexer.Lexer;
 
 namespace HazelnutQL.Core.Tests.Parsing.Lexer;
 
@@ -136,6 +136,7 @@ public class LexerNameAndNumberTests
 
         Assert.Equal(2, ex.Location.Line);
         Assert.Equal(3, ex.Location.Column);
+        Assert.Equal(4, ex.Location.Start);
     }
 
     [Fact]

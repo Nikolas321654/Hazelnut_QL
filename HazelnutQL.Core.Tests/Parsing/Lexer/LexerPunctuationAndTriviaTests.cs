@@ -1,12 +1,12 @@
-using HazelnutQL.Core.HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
-using LexerType = HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer.Lexer;
+using HazelnutQL.Core.Parsing;
+using HazelnutQL.Core.Parsing.Lexer;
+using LexerType = HazelnutQL.Core.Parsing.Lexer.Lexer;
 
 namespace HazelnutQL.Core.Tests.Parsing.Lexer;
 
 public class LexerPunctuationAndTriviaTests
 {
-    private static List<Token> Lex(string? source) => new LexerType(source!).Tokenize();
+    private static List<Token> Lex(string? source) => new LexerType(source).Tokenize();
 
     [Theory]
     [InlineData("!", TokenKind.Bang)]
@@ -154,6 +154,7 @@ public class LexerPunctuationAndTriviaTests
 
         Assert.Equal(TokenKind.Name, tokens[0].TokenKind);
         Assert.Equal("foo", tokens[0].Value);
+        Assert.Equal((2, 1), (tokens[0].SourceLocation.Line, tokens[0].SourceLocation.Column));
     }
 
     [Fact]
@@ -262,7 +263,10 @@ public class LexerPunctuationAndTriviaTests
     [Fact]
     public void Tokenize_ErrorAfterValidTokens_ThrowsInsteadOfReturningPartialResult()
     {
-        Assert.Throws<GraphQLSyntaxException>(() => Lex("{ a ? }"));
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex("{ a ? }"));
+
+        Assert.Contains("Unexpected character '?'", ex.Message);
+        Assert.Equal(new SourceLocation(1, 5, 4, 4), ex.Location);
     }
 
     [Fact]
@@ -275,12 +279,66 @@ public class LexerPunctuationAndTriviaTests
     }
 
     [Fact]
-    public void Tokenize_VeryLargeInput_CompletesWithoutStackOverflow()
+    public void Tokenize_HundredThousandNestedBraces_ProducesFlatTokenStream()
     {
         string source = string.Concat(Enumerable.Repeat("{ ", 100_000)) + string.Concat(Enumerable.Repeat("} ", 100_000));
 
         List<Token> tokens = Lex(source);
 
         Assert.Equal(200_001, tokens.Count);
+    }
+
+    [Fact]
+    public void Tokenize_MixedLineTerminatorsIncludingLoneCr_AdvancesLineAndResetsColumn()
+    {
+        List<Token> tokens = Lex("a\rb\r\nc\nd");
+
+        Assert.Equal((1, 1, 0), (tokens[0].SourceLocation.Line, tokens[0].SourceLocation.Column, tokens[0].SourceLocation.Start));
+        Assert.Equal((2, 1, 2), (tokens[1].SourceLocation.Line, tokens[1].SourceLocation.Column, tokens[1].SourceLocation.Start));
+        Assert.Equal((3, 1, 5), (tokens[2].SourceLocation.Line, tokens[2].SourceLocation.Column, tokens[2].SourceLocation.Start));
+        Assert.Equal((4, 1, 7), (tokens[3].SourceLocation.Line, tokens[3].SourceLocation.Column, tokens[3].SourceLocation.Start));
+    }
+
+    [Theory]
+    [InlineData(0xD800, "\nx", 1, 3, 2)]
+    [InlineData(0xD800, "", 1, 3, 2)]
+    [InlineData(0xDC00, "\nx", 1, 3, 2)]
+    public void Tokenize_InvalidSurrogateInComment_ThrowsWithLocation(
+        int surrogateCodeUnit,
+        string suffix,
+        int expectedLine,
+        int expectedColumn,
+        int expectedStart)
+    {
+        string source = $"# {(char)surrogateCodeUnit}{suffix}";
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex(source));
+
+        Assert.Contains("Invalid surrogate character in comment.", ex.Message);
+        Assert.Equal((expectedLine, expectedColumn, expectedStart), (ex.Location.Line, ex.Location.Column, ex.Location.Start));
+    }
+
+    [Fact]
+    public void Tokenize_UnexpectedAstralCharacterOutsideString_ThrowsWithCodePoint()
+    {
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex("\uD83D\uDE00"));
+
+        Assert.Contains("Unexpected character 'U+1F600'.", ex.Message);
+        Assert.Equal(new SourceLocation(1, 1, 0, 0), ex.Location);
+    }
+
+    [Theory]
+    [InlineData(0xD800, "", "Invalid surrogate character U+D800.")]
+    [InlineData(0xD800, "x", "Invalid surrogate character U+D800.")]
+    [InlineData(0xDC00, "", "Invalid surrogate character U+DC00.")]
+    public void Tokenize_InvalidLoneSurrogateOutsideString_ThrowsWithCodePoint(
+        int surrogateCodeUnit,
+        string suffix,
+        string expectedMessage)
+    {
+        string source = $"{(char)surrogateCodeUnit}{suffix}";
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex(source));
+
+        Assert.Contains(expectedMessage, ex.Message);
+        Assert.Equal(new SourceLocation(1, 1, 0, 0), ex.Location);
     }
 }

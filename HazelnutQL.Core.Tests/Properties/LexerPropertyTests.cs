@@ -1,9 +1,9 @@
 using FsCheck;
 using FsCheck.Fluent;
 using FsCheck.Xunit;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
-using LexerType = HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer.Lexer;
+using HazelnutQL.Core.Parsing;
+using HazelnutQL.Core.Parsing.Lexer;
+using LexerType = HazelnutQL.Core.Parsing.Lexer.Lexer;
 using System.Globalization;
 using System.Text;
 
@@ -124,9 +124,44 @@ public class LexerPropertyTests
 
         literal.Append('"');
 
+        if (HasLoneSurrogate(text))
+        {
+            try
+            {
+                Lex(literal.ToString());
+                return false;
+            }
+            catch (GraphQLSyntaxException)
+            {
+                return true;
+            }
+        }
+
         List<Token> tokens = Lex(literal.ToString());
 
         return tokens[0].TokenKind == TokenKind.String && tokens[0].Value == text;
+
+        static bool HasLoneSurrogate(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (char.IsHighSurrogate(s[i]))
+                {
+                    if (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1]))
+                    {
+                        return true;
+                    }
+
+                    i++;
+                }
+                else if (char.IsLowSurrogate(s[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     [Property]
@@ -149,5 +184,124 @@ public class LexerPropertyTests
         Token token = Lex(source)[0];
 
         return source[token.SourceLocation.Start..token.SourceLocation.End] == token.Value;
+    }
+
+    [Property(MaxTest = 60)]
+    public bool Tokenize_UnicodeScalarValuesEncodedWithMixedEscapes_RoundTripExactCodePoints(int seed)
+    {
+        Random rng = new(seed);
+        int count = rng.Next(1, 25);
+        StringBuilder expected = new();
+        StringBuilder encoded = new("\"");
+
+        for (int i = 0; i < count; i++)
+        {
+            int codePoint = rng.Next(4) == 0
+                ? rng.Next(0x10000, 0x110000)
+                : rng.Next(2) == 0 ? rng.Next(0x0020, 0xD800) : rng.Next(0xE000, 0x10000);
+
+            Rune rune = new(codePoint);
+            expected.Append(rune.ToString());
+
+            int mode = rng.Next(4);
+            if (mode == 0)
+            {
+                string hex = codePoint.ToString(rng.Next(2) == 0 ? "X" : "x", CultureInfo.InvariantCulture);
+                encoded.Append("\\u{").Append(hex).Append('}');
+            }
+            else if (mode == 1)
+            {
+                foreach (char unit in rune.ToString())
+                {
+                    encoded.Append("\\u").Append(((int)unit).ToString(rng.Next(2) == 0 ? "X4" : "x4", CultureInfo.InvariantCulture));
+                }
+            }
+            else if (mode == 2 && codePoint is '"' or '\\' or '/' or '\b' or '\f' or '\n' or '\r' or '\t')
+            {
+                encoded.Append(codePoint switch
+                {
+                    '"' => "\\\"",
+                    '\\' => "\\\\",
+                    '/' => "\\/",
+                    '\b' => "\\b",
+                    '\f' => "\\f",
+                    '\n' => "\\n",
+                    '\r' => "\\r",
+                    _ => "\\t"
+                });
+            }
+            else if (codePoint is not ('"' or '\\' or '\n' or '\r'))
+            {
+                encoded.Append(rune.ToString());
+            }
+            else
+            {
+                encoded.Append("\\u{").Append(codePoint.ToString("X", CultureInfo.InvariantCulture)).Append('}');
+            }
+        }
+
+        encoded.Append('"');
+        List<Token> tokens = Lex(encoded.ToString());
+
+        return tokens.Count == 2
+            && tokens[0].TokenKind == TokenKind.String
+            && tokens[0].Value == expected.ToString();
+    }
+
+    [Property(MaxTest = 60)]
+    public bool Tokenize_MixedLineTerminatorsAndComments_TokenLineAndColumnMatchIndependentCounter(int seed)
+    {
+        Random rng = new(seed);
+        string[] triviaPool = [" ", "\t", ",", "\n", "\r\n", "\r", "# comment\n", "# cr comment\r", "# crlf\r\n"];
+        string[] tokenPool = ["query", "user", "123", "\"str\"", "{", "}", "..."];
+
+        StringBuilder sourceBuilder = new();
+        if (rng.Next(2) == 0)
+        {
+            sourceBuilder.Append('\uFEFF');
+        }
+
+        int tokenCount = rng.Next(3, 15);
+        for (int i = 0; i < tokenCount; i++)
+        {
+            sourceBuilder.Append(triviaPool[rng.Next(triviaPool.Length)]);
+            sourceBuilder.Append(tokenPool[rng.Next(tokenPool.Length)]);
+            sourceBuilder.Append(triviaPool[rng.Next(triviaPool.Length)]);
+        }
+
+        string source = sourceBuilder.ToString();
+        List<Token> tokens = Lex(source);
+
+        foreach (Token token in tokens)
+        {
+            (int expectedLine, int expectedColumn) = ComputeLineAndColumn(source, token.SourceLocation.Start);
+            if (token.SourceLocation.Line != expectedLine || token.SourceLocation.Column != expectedColumn)
+            {
+                return false;
+            }
+        }
+
+        return true;
+
+        static (int Line, int Column) ComputeLineAndColumn(string text, int offset)
+        {
+            int line = 1;
+            int column = 1;
+            for (int i = 0; i < offset; i++)
+            {
+                char ch = text[i];
+                if (ch == '\n' || (ch == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n')))
+                {
+                    line++;
+                    column = 1;
+                }
+                else
+                {
+                    column++;
+                }
+            }
+
+            return (line, column);
+        }
     }
 }
