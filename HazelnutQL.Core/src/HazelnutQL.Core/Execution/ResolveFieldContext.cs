@@ -1,6 +1,6 @@
-using HazelnutQL.Core.HazelnutQL.Core.Execution.Interfaces;
+using HazelnutQL.Core.Execution.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Execution;
+namespace HazelnutQL.Core.Execution;
 
 public class ResolveFieldContext : IResolveFieldContext
 {
