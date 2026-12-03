@@ -100,6 +100,8 @@ jobs:
         run: dotnet tool restore
 
       - name: Run Stryker Mutation Testing
+        # Scope (`mutate`) and thresholds (`break: 80`) come from stryker-config.json only,
+        # so CI and local runs enforce the same gate.
         working-directory: ./HazelnutQL.Core.Tests
         run: >
           dotnet tool run dotnet-stryker
@@ -107,7 +109,6 @@ jobs:
           --reporter "html"
           --reporter "progress"
           --reporter "cleartext"
-          --break-at 70
 
       - name: Upload Stryker Mutation Report
         uses: actions/upload-artifact@v4
