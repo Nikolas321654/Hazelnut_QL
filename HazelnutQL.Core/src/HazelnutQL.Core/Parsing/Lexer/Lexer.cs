@@ -1,8 +1,8 @@
 using System.Text;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
+namespace HazelnutQL.Core.Parsing.Lexer;
 
-public class Lexer(string source)
+public class Lexer(string? source)
 {
     private int _column = 1;
     private int _line = 1;
@@ -28,7 +28,7 @@ public class Lexer(string source)
     {
         if (IsEnd)
         {
-            return '\0';
+            throw new InvalidOperationException("Unexpected end of input.");
         }
 
         char currentChar = _source[_position++];
@@ -45,15 +45,15 @@ public class Lexer(string source)
         return currentChar;
     }
 
-    private char Peek()
+    private int Peek()
     {
         return PeekAt(0);
     }
 
-    private char PeekAt(int offset)
+    private int PeekAt(int offset)
     {
         int index = _position + offset;
-        return index >= _source.Length ? '\0' : _source[index];
+        return index >= _source.Length ? -1 : _source[index];
     }
 
     private GraphQLSyntaxException Error(string message, int line, int column, int? startOffset = null)
@@ -66,9 +66,8 @@ public class Lexer(string source)
     {
         while (!IsEnd)
         {
-            char c = Peek();
+            int c = Peek();
 
-            // BOM, whitespace, line terminators and commas are insignificant
             if (c is ' ' or '\t' or '\r' or '\n' or ',' or '\uFEFF')
             {
                 Read();
@@ -77,9 +76,24 @@ public class Lexer(string source)
 
             if (c == '#')
             {
-                while (!IsEnd && Peek() != '\n' && Peek() != '\r')
+                Read();
+                while (!IsEnd && Peek() is not ('\n' or '\r'))
                 {
-                    Read();
+                    int charLine = _line;
+                    int charColumn = _column;
+                    int charStart = _position;
+                    char ch = Read();
+
+                    if (char.IsSurrogate(ch))
+                    {
+                        if (char.IsHighSurrogate(ch) && !IsEnd && Peek() is >= 0xDC00 and <= 0xDFFF)
+                        {
+                            Read();
+                            continue;
+                        }
+
+                        throw Error("Invalid surrogate character in comment.", charLine, charColumn, charStart);
+                    }
                 }
 
                 continue;
@@ -102,30 +116,30 @@ public class Lexer(string source)
             return CreateToken(string.Empty, TokenKind.EndOfFile, startLine, startColumn, startPosition);
         }
 
-        char currentChar = Peek();
+        char currentChar = (char)Peek();
 
-        TokenKind? punctuator = currentChar switch
+        (TokenKind Kind, string Value)? punctuator = currentChar switch
         {
-            '!' => TokenKind.Bang,
-            '$' => TokenKind.Dollar,
-            '&' => TokenKind.Ampersand,
-            '(' => TokenKind.ParenL,
-            ')' => TokenKind.ParenR,
-            ':' => TokenKind.Colon,
-            '=' => TokenKind.Equals,
-            '@' => TokenKind.At,
-            '[' => TokenKind.BracketL,
-            ']' => TokenKind.BracketR,
-            '{' => TokenKind.BraceL,
-            '|' => TokenKind.Pipe,
-            '}' => TokenKind.BraceR,
+            '!' => (TokenKind.Bang, "!"),
+            '$' => (TokenKind.Dollar, "$"),
+            '&' => (TokenKind.Ampersand, "&"),
+            '(' => (TokenKind.ParenL, "("),
+            ')' => (TokenKind.ParenR, ")"),
+            ':' => (TokenKind.Colon, ":"),
+            '=' => (TokenKind.Equals, "="),
+            '@' => (TokenKind.At, "@"),
+            '[' => (TokenKind.BracketL, "["),
+            ']' => (TokenKind.BracketR, "]"),
+            '{' => (TokenKind.BraceL, "{"),
+            '|' => (TokenKind.Pipe, "|"),
+            '}' => (TokenKind.BraceR, "}"),
             _ => null
         };
 
-        if (punctuator is not null)
+        if (punctuator is { } p)
         {
             Read();
-            return CreateToken(currentChar.ToString(), punctuator.Value, startLine, startColumn, startPosition);
+            return CreateToken(p.Value, p.Kind, startLine, startColumn, startPosition);
         }
 
         if (currentChar == '.')
@@ -146,10 +160,11 @@ public class Lexer(string source)
             string value = PeekAt(1) == '"' && PeekAt(2) == '"'
                 ? ReadBlockString(startLine, startColumn, startPosition)
                 : ReadString(startLine, startColumn, startPosition);
+
             return CreateToken(value, TokenKind.String, startLine, startColumn, startPosition);
         }
 
-        if (char.IsAsciiDigit(currentChar) || currentChar == '-')
+        if (IsAsciiDigit(currentChar) || currentChar == '-')
         {
             (string value, TokenKind kind) = ReadNumber(startLine, startColumn);
             return CreateToken(value, kind, startLine, startColumn, startPosition);
@@ -164,20 +179,49 @@ public class Lexer(string source)
                 "null" => TokenKind.Null,
                 _ => TokenKind.Name
             };
+
             return CreateToken(value, kind, startLine, startColumn, startPosition);
+        }
+
+        if (char.IsSurrogate(currentChar))
+        {
+            int next = PeekAt(1);
+            if (char.IsHighSurrogate(currentChar) && next is >= 0xDC00 and <= 0xDFFF)
+            {
+                int codePoint = char.ConvertToUtf32(currentChar, (char)next);
+                throw Error($"Unexpected character 'U+{codePoint:X4}'.", startLine, startColumn, startPosition);
+            }
+
+            throw Error($"Invalid surrogate character U+{(int)currentChar:X4}.", startLine, startColumn, startPosition);
         }
 
         throw Error($"Unexpected character '{currentChar}'.", startLine, startColumn);
     }
 
-    private static bool IsNameStart(char c)
+    private static bool IsAsciiDigit(int c)
     {
-        return c == '_' || char.IsAsciiLetter(c);
+        return c >= 0 && char.IsAsciiDigit((char)c);
     }
 
-    private static bool IsNameContinue(char c)
+    private static bool IsNameStart(int c)
     {
-        return c == '_' || char.IsAsciiLetterOrDigit(c);
+        return c == '_' || (c >= 0 && char.IsAsciiLetter((char)c));
+    }
+
+    private static bool IsNameContinue(int c)
+    {
+        return c == '_' || (c >= 0 && char.IsAsciiLetterOrDigit((char)c));
+    }
+
+    private static int ParseHexDigit(int c)
+    {
+        return c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            _ => -1
+        };
     }
 
     private string ReadName()
@@ -204,7 +248,7 @@ public class Lexer(string source)
         if (Peek() == '0')
         {
             Read();
-            if (char.IsAsciiDigit(Peek()))
+            if (IsAsciiDigit(Peek()))
             {
                 throw Error("Invalid number, unexpected digit after 0.", startLine, startColumn, start);
             }
@@ -236,7 +280,7 @@ public class Lexer(string source)
 
         if (Peek() == '.' || IsNameStart(Peek()))
         {
-            throw Error($"Invalid number, unexpected character '{Peek()}'.", startLine, startColumn, start);
+            throw Error($"Invalid number, unexpected character '{(char)Peek()}'.", startLine, startColumn, start);
         }
 
         return (_source[start.._position], isFloat ? TokenKind.Float : TokenKind.Int);
@@ -244,12 +288,12 @@ public class Lexer(string source)
 
     private void ReadDigits(int startLine, int startColumn, int startPosition)
     {
-        if (!char.IsAsciiDigit(Peek()))
+        if (!IsAsciiDigit(Peek()))
         {
             throw Error("Invalid number, expected a digit.", startLine, startColumn, startPosition);
         }
 
-        while (char.IsAsciiDigit(Peek()))
+        while (IsAsciiDigit(Peek()))
         {
             Read();
         }
@@ -279,9 +323,10 @@ public class Lexer(string source)
                 throw Error("Unterminated string literal.", startLine, startColumn, startPosition);
             }
 
-            if (c < ' ' && c != '\t')
+            if (char.IsSurrogate(c))
             {
-                throw Error($"Invalid character within string: U+{(int)c:X4}.", _line, _column - 1, _position - 1);
+                AppendValidatedSurrogate(builder, c, _line, _column - 1, _position - 1);
+                continue;
             }
 
             if (c != '\\')
@@ -293,6 +338,11 @@ public class Lexer(string source)
             int escapeLine = _line;
             int escapeColumn = _column - 1;
             int escapeStart = _position - 1;
+            if (IsEnd)
+            {
+                throw Error("Invalid character escape sequence: '\\'.", escapeLine, escapeColumn, escapeStart);
+            }
+
             char escaped = Read();
             switch (escaped)
             {
@@ -304,7 +354,7 @@ public class Lexer(string source)
                 case 'n': builder.Append('\n'); break;
                 case 'r': builder.Append('\r'); break;
                 case 't': builder.Append('\t'); break;
-                case 'u': builder.Append(ReadUnicodeEscape(escapeLine, escapeColumn, escapeStart)); break;
+                case 'u': AppendUnicodeEscape(builder, escapeLine, escapeColumn, escapeStart); break;
                 default:
                     throw Error($"Invalid character escape sequence: '\\{escaped}'.", escapeLine, escapeColumn,
                         escapeStart);
@@ -312,15 +362,19 @@ public class Lexer(string source)
         }
     }
 
-    private string ReadUnicodeEscape(int line, int column, int escapeStart)
+    private void AppendUnicodeEscape(StringBuilder builder, int line, int column, int escapeStart)
     {
-        int code = Peek() == '{'
-            ? ReadBracedCodePoint(line, column, escapeStart)
-            : ReadFourHexDigits(line, column, escapeStart);
+        if (Peek() == '{')
+        {
+            int braced = ReadBracedCodePoint(line, column, escapeStart);
+            builder.Append(new Rune(braced));
+            return;
+        }
+
+        int code = ReadFourHexDigits(line, column, escapeStart);
 
         if (code is >= 0xD800 and <= 0xDBFF)
         {
-            // A leading surrogate must be followed by a \uXXXX trailing surrogate
             if (Peek() != '\\' || PeekAt(1) != 'u')
             {
                 throw Error("Invalid Unicode escape sequence: lone surrogate.", line, column, escapeStart);
@@ -334,7 +388,9 @@ public class Lexer(string source)
                 throw Error("Invalid Unicode escape sequence: invalid surrogate pair.", line, column, escapeStart);
             }
 
-            return char.ConvertFromUtf32(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00));
+            builder.Append((char)code);
+            builder.Append((char)low);
+            return;
         }
 
         if (code is >= 0xDC00 and <= 0xDFFF)
@@ -342,7 +398,7 @@ public class Lexer(string source)
             throw Error("Invalid Unicode escape sequence: lone surrogate.", line, column, escapeStart);
         }
 
-        return char.ConvertFromUtf32(code);
+        builder.Append((char)code);
     }
 
     private int ReadFourHexDigits(int line, int column, int escapeStart)
@@ -350,13 +406,13 @@ public class Lexer(string source)
         int code = 0;
         for (int i = 0; i < 4; i++)
         {
-            char hex = Peek();
-            if (!char.IsAsciiHexDigit(hex))
+            int digit = ParseHexDigit(Peek());
+            if (digit < 0)
             {
                 throw Error("Invalid Unicode escape sequence.", line, column, escapeStart);
             }
 
-            code = code * 16 + Convert.ToInt32(hex.ToString(), 16);
+            code = (code << 4) + digit;
             Read();
         }
 
@@ -368,9 +424,16 @@ public class Lexer(string source)
         Read(); // {
         int code = 0;
         int digits = 0;
-        while (char.IsAsciiHexDigit(Peek()))
+        while (true)
         {
-            code = code * 16 + Convert.ToInt32(Read().ToString(), 16);
+            int digit = ParseHexDigit(Peek());
+            if (digit < 0)
+            {
+                break;
+            }
+
+            Read();
+            code = (code << 4) + digit;
             digits++;
             if (code > 0x10FFFF)
             {
@@ -424,16 +487,35 @@ public class Lexer(string source)
                 continue;
             }
 
-            raw.Append(Read());
+            char c = Read();
+            if (char.IsSurrogate(c))
+            {
+                AppendValidatedSurrogate(raw, c, _line, _column - 1, _position - 1);
+                continue;
+            }
+
+            raw.Append(c);
         }
+    }
+
+    private void AppendValidatedSurrogate(StringBuilder builder, char c, int line, int column, int startOffset)
+    {
+        if (char.IsHighSurrogate(c) && !IsEnd && Peek() is >= 0xDC00 and <= 0xDFFF)
+        {
+            builder.Append(c);
+            builder.Append(Read());
+            return;
+        }
+
+        throw Error("Invalid surrogate character in string.", line, column, startOffset);
     }
 
     private static string DedentBlockString(string raw)
     {
-        string[] lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        List<string> lines = SplitLines(raw);
 
         int commonIndent = int.MaxValue;
-        for (int i = 1; i < lines.Length; i++)
+        for (int i = 1; i < lines.Count; i++)
         {
             string line = lines[i];
             int indent = 0;
@@ -450,14 +532,14 @@ public class Lexer(string source)
 
         if (commonIndent != int.MaxValue)
         {
-            for (int i = 1; i < lines.Length; i++)
+            for (int i = 1; i < lines.Count; i++)
             {
                 lines[i] = lines[i].Length >= commonIndent ? lines[i][commonIndent..] : string.Empty;
             }
         }
 
         int first = 0;
-        int last = lines.Length;
+        int last = lines.Count;
         while (first < last && IsBlankLine(lines[first]))
         {
             first++;
@@ -468,12 +550,48 @@ public class Lexer(string source)
             last--;
         }
 
-        return string.Join('\n', lines[first..last]);
+        if (first >= last)
+        {
+            return string.Empty;
+        }
+
+        return string.Join('\n', lines.GetRange(first, last - first));
+    }
+
+    private static List<string> SplitLines(string raw)
+    {
+        List<string> lines = [];
+        int start = 0;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c is '\r' or '\n')
+            {
+                lines.Add(raw[start..i]);
+                if (c == '\r' && i + 1 < raw.Length && raw[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                start = i + 1;
+            }
+        }
+
+        lines.Add(raw[start..]);
+        return lines;
     }
 
     private static bool IsBlankLine(string line)
     {
-        return line.All(c => c is ' ' or '\t');
+        for (int i = 0; i < line.Length; i++)
+        {
+            if (line[i] is not (' ' or '\t'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private Token CreateToken(string value, TokenKind tokenKind, int line, int column, int startPosition)

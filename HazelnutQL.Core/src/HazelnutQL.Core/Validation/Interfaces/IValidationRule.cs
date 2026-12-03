@@ -1,5 +1,6 @@
-﻿namespace HazelnutQL.Core.HazelnutQL.Core.Validation;
+namespace HazelnutQL.Core.Validation;
 
-public class IValidationRule
+public interface IValidationRule
 {
+    void Validate(ValidationContext context);
 }

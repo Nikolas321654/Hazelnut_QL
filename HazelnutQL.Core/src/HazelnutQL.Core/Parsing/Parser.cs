@@ -1,15 +1,15 @@
-using System.Globalization;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes.Interfaces;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
+using HazelnutQL.Core.AST;
+using HazelnutQL.Core.AST.Interfaces;
+using HazelnutQL.Core.Parsing.Lexer;
+using LexerScanner = HazelnutQL.Core.Parsing.Lexer.Lexer;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing;
+namespace HazelnutQL.Core.Parsing;
 
 public class Parser
 {
     public const int DefaultMaxDepth = 64;
 
-    private readonly Lexer.Lexer _lexer;
+    private readonly LexerScanner _lexer;
     private readonly int _maxDepth;
     private Token _current;
     private int _lastEnd;
@@ -17,7 +17,8 @@ public class Parser
 
     public Parser(string source, int maxDepth = DefaultMaxDepth)
     {
-        _lexer = new Lexer.Lexer(source);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDepth);
+        _lexer = new LexerScanner(source);
         _maxDepth = maxDepth;
         _current = _lexer.NextToken();
     }
@@ -111,11 +112,14 @@ public class Parser
                 defaultValue = ParseValue(true);
             }
 
+            IReadOnlyList<DirectiveNode> directives = ParseDirectives(true);
+
             variables.Add(new VariableDefinitionNode
             {
                 Name = name,
                 Type = type,
                 DefaultValue = defaultValue,
+                Directives = directives,
                 Location = Span(start)
             });
         } while (_current.TokenKind != TokenKind.ParenR);
@@ -224,7 +228,7 @@ public class Parser
         }
 
         NamedTypeNode? typeCondition = null;
-        if (_current.TokenKind == TokenKind.Name)
+        if (_current.TokenKind == TokenKind.Name && _current.Value == "on")
         {
             Advance(); // 'on'
             typeCondition = ParseNamedType();
@@ -331,16 +335,7 @@ public class Parser
             }
 
             case TokenKind.Float:
-            {
-                Token token = Advance();
-                double value = double.Parse(token.Value, NumberStyles.Float, CultureInfo.InvariantCulture);
-                if (!double.IsFinite(value))
-                {
-                    throw Error($"Float value '{token.Value}' is out of range.", start);
-                }
-
-                return new FloatValueNode { Value = value, Location = Span(start) };
-            }
+                return new FloatValueNode { Value = Advance().Value, Location = Span(start) };
 
             case TokenKind.String:
                 return new StringValueNode { Value = Advance().Value, Location = Span(start) };
@@ -378,7 +373,7 @@ public class Parser
             values.Add(ParseValue(isConst));
         }
 
-        Advance();
+        Expect(TokenKind.BracketR);
         ExitNesting();
         return new ListValueNode { Values = values, Location = Span(start) };
     }
@@ -398,7 +393,7 @@ public class Parser
             fields.Add(new ObjectFieldNode { Name = name, Value = ParseValue(isConst), Location = Span(fieldStart) });
         }
 
-        Advance();
+        Expect(TokenKind.BraceR);
         ExitNesting();
         return new ObjectValueNode { Fields = fields, Location = Span(start) };
     }

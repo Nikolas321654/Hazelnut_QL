@@ -1,6 +1,9 @@
-﻿namespace HazelnutQL.Core.HazelnutQL.Core;
+using HazelnutQL.Core.Execution;
+using HazelnutQL.Core.Validation;
 
-public class HazelnutQlEngine
-{
+namespace HazelnutQL.Core;
 
-}
+public class HazelnutQlEngine(
+    ValidationEngine? validationEngine = null,
+    ExecutionEngine? executionEngine = null)
+    : GraphQLEngine(validationEngine, executionEngine);

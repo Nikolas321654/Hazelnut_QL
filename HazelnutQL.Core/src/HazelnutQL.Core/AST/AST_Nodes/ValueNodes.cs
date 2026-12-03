@@ -1,4 +1,4 @@
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes;
+namespace HazelnutQL.Core.AST;
 
 public abstract class ValueNode : ASTNode;
 
@@ -14,7 +14,7 @@ public sealed class IntValueNode : ValueNode
 
 public sealed class FloatValueNode : ValueNode
 {
-    public required double Value { get; init; }
+    public required string Value { get; init; }
 }
 
 public sealed class StringValueNode : ValueNode

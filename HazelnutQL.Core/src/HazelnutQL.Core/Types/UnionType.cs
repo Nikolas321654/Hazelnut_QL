@@ -1,10 +1,12 @@
-using HazelnutQL.Core.HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Schema.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public class UnionType : IOutputType
 {
     private readonly List<ObjectType> _possibleTypes = [];
+    private readonly HashSet<ObjectType> _memberSet = new(ReferenceEqualityComparer.Instance);
+    private bool _frozen;
 
     public UnionType(string name, Func<object, ObjectType?> resolveType)
     {
@@ -20,10 +22,17 @@ public class UnionType : IOutputType
 
     public IReadOnlyList<ObjectType> PossibleTypes => _possibleTypes;
 
+    internal void Freeze() => _frozen = true;
+
     public UnionType AddPossibleType(ObjectType type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        if (_possibleTypes.Contains(type))
+        if (_frozen)
+        {
+            throw new InvalidOperationException($"Cannot add member '{type.Name}' to union '{Name}' after it has been registered in a Schema.");
+        }
+
+        if (!_memberSet.Add(type))
         {
             throw new InvalidOperationException($"Union '{Name}' already contains type '{type.Name}'.");
         }
@@ -32,7 +41,11 @@ public class UnionType : IOutputType
         return this;
     }
 
-    public bool Contains(ObjectType type) => _possibleTypes.Contains(type);
+    public bool Contains(ObjectType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return _memberSet.Contains(type);
+    }
 
     public override string ToString() => Name;
 }

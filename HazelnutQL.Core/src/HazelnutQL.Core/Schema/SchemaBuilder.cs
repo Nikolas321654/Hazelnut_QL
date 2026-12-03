@@ -1,7 +1,7 @@
-using HazelnutQL.Core.HazelnutQL.Core.Execution.Interfaces;
-using HazelnutQL.Core.HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Execution.Interfaces;
+using HazelnutQL.Core.Schema.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public static class TypeExtensions
 {
@@ -47,15 +47,16 @@ public sealed class SchemaBuilder
     public ObjectType Object(string name, Action<ObjectTypeBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
-        var type = new ObjectType(name);
+        ObjectType type = new(name);
         configure(new ObjectTypeBuilder(type));
         return type;
     }
 
     public UnionType Union(string name, Func<object, ObjectType?> resolveType, params ObjectType[] members)
     {
-        var union = new UnionType(name, resolveType);
-        foreach (var member in members)
+        ArgumentNullException.ThrowIfNull(members);
+        UnionType union = new(name, resolveType);
+        foreach (ObjectType member in members)
         {
             union.AddPossibleType(member);
         }
@@ -65,6 +66,7 @@ public sealed class SchemaBuilder
 
     public SchemaBuilder Query(ObjectType query)
     {
+        ArgumentNullException.ThrowIfNull(query);
         _query = query;
         return this;
     }
@@ -73,6 +75,7 @@ public sealed class SchemaBuilder
 
     public SchemaBuilder Mutation(ObjectType mutation)
     {
+        ArgumentNullException.ThrowIfNull(mutation);
         _mutation = mutation;
         return this;
     }

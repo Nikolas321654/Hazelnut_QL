@@ -10,8 +10,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <Folder Include="samples\HazelnitQL.Demo\" />
-      <Folder Include="src\HazelnutQL.Core\AST\" />
+        <InternalsVisibleTo Include="HazelnutQL.Core.Tests" />
     </ItemGroup>
 
 </Project>

@@ -7,6 +7,13 @@ on:
     branches: [ "main", "master", "develop" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   SOLUTION_PATH: 'HazelnutQL.Core.sln'
 
@@ -37,8 +44,6 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore ${{ env.SOLUTION_PATH }}
 
-      # Temporarily disabled: .editorconfig expects CRLF, but Linux checkout yields LF.
-      # Re-enable after adding .gitattributes (eol=crlf) or switching to end_of_line = lf.
       - name: Check code formatting (dotnet format)
         if: false
         run: dotnet format ${{ env.SOLUTION_PATH }} --verify-no-changes --verbosity diagnostic
@@ -80,6 +85,14 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/*.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Restore dependencies
         run: dotnet restore ${{ env.SOLUTION_PATH }}
 
@@ -87,14 +100,15 @@ jobs:
         run: dotnet tool restore
 
       - name: Run Stryker Mutation Testing
+        # Scope (`mutate`) and thresholds (`break: 80`) come from stryker-config.json only,
+        # so CI and local runs enforce the same gate.
         working-directory: ./HazelnutQL.Core.Tests
         run: >
-          dotnet-stryker
+          dotnet tool run dotnet-stryker
           --project ../HazelnutQL.Core/HazelnutQL.Core.csproj
           --reporter "html"
           --reporter "progress"
           --reporter "cleartext"
-          --break-at 70
 
       - name: Upload Stryker Mutation Report
         uses: actions/upload-artifact@v4
@@ -117,6 +131,14 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/*.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
 
       - name: Pack NuGet Package (HazelnutQL.Core)
         run: >

@@ -1,6 +1,6 @@
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
+using HazelnutQL.Core.Parsing.Lexer;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes;
+namespace HazelnutQL.Core.AST;
 
 public abstract class ASTNode
 {

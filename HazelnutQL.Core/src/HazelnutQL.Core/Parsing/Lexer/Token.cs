@@ -1,6 +1,6 @@
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
+namespace HazelnutQL.Core.Parsing.Lexer;
 
-public class Token
+public sealed class Token
 {
     public string Value { get; init; } = string.Empty;
     public TokenKind TokenKind { get; init; }

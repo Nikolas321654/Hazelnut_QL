@@ -1,3 +1,8 @@
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes.Interfaces;
+using HazelnutQL.Core.Parsing.Lexer;
 
-public interface IDefinitionNode;
+namespace HazelnutQL.Core.AST.Interfaces;
+
+public interface IDefinitionNode
+{
+    SourceLocation Location { get; }
+}

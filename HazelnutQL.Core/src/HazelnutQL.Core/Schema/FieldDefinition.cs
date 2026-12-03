@@ -1,7 +1,7 @@
-using HazelnutQL.Core.HazelnutQL.Core.Execution.Interfaces;
-using HazelnutQL.Core.HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Execution.Interfaces;
+using HazelnutQL.Core.Schema.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.Schema;
 
 public class FieldDefinition
 {
@@ -17,9 +17,10 @@ public class FieldDefinition
         Type = type;
         Resolver = resolver;
 
-        var args = new Dictionary<string, ArgumentDefinition>(StringComparer.Ordinal);
-        foreach (var argument in arguments ?? [])
+        Dictionary<string, ArgumentDefinition> args = new(StringComparer.Ordinal);
+        foreach (ArgumentDefinition argument in arguments ?? [])
         {
+            ArgumentNullException.ThrowIfNull(argument);
             if (!args.TryAdd(argument.Name, argument))
             {
                 throw new ArgumentException($"Duplicate argument '{argument.Name}' on field '{name}'.", nameof(arguments));

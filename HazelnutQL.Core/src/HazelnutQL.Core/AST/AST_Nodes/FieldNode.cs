@@ -1,6 +1,6 @@
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes.Interfaces;
+using HazelnutQL.Core.AST.Interfaces;
 
-namespace HazelnutQL.Core.HazelnutQL.Core.Parsing.AST_Nodes;
+namespace HazelnutQL.Core.AST;
 
 public sealed class FieldNode : ASTNode, ISelectionNode
 {
