@@ -1,6 +1,6 @@
-using HazelnutQL.Core.HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer;
-using LexerType = HazelnutQL.Core.HazelnutQL.Core.Parsing.Lexer.Lexer;
+using HazelnutQL.Core.Parsing;
+using HazelnutQL.Core.Parsing.Lexer;
+using LexerType = HazelnutQL.Core.Parsing.Lexer.Lexer;
 
 namespace HazelnutQL.Core.Tests.Parsing.Lexer;
 
@@ -112,7 +112,10 @@ public class LexerStringTests
     [Fact]
     public void Tokenize_BackslashAtEndOfInput_ThrowsSyntaxException()
     {
-        Assert.Throws<GraphQLSyntaxException>(() => Lex("\"abc\\"));
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex("\"abc\\"));
+
+        Assert.Contains("Invalid character escape sequence: '\\'.", ex.Message);
+        Assert.Equal((1, 5), (ex.Location.Line, ex.Location.Column));
     }
 
     [Fact]
@@ -124,15 +127,15 @@ public class LexerStringTests
     }
 
     [Theory]
-    [InlineData('\u0001', "U+0001")]
-    [InlineData('\u001F', "U+001F")]
-    [InlineData('\0', "U+0000")]
-    public void Tokenize_ControlCharacterInString_ThrowsWithCodePointAndLocation(char control, string codePoint)
+    [InlineData('\u0001')]
+    [InlineData('\u001F')]
+    [InlineData('\0')]
+    public void Tokenize_ControlCharacterInString_IsAcceptedUnderSept2025(char control)
     {
-        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex($"\"{control}\""));
+        List<Token> tokens = Lex($"\"{control}\"");
 
-        Assert.Contains($"Invalid character within string: {codePoint}", ex.Message);
-        Assert.Equal((1, 2), (ex.Location.Line, ex.Location.Column));
+        Assert.Equal(TokenKind.String, tokens[0].TokenKind);
+        Assert.Equal(control.ToString(), tokens[0].Value);
     }
 
     [Fact]
@@ -255,5 +258,117 @@ public class LexerStringTests
         string value = LexSingleString("\"\"\"a\u0001b\"\"\"");
 
         Assert.Equal("a\u0001b", value);
+    }
+
+    [Theory]
+    [InlineData("\"\\u{0}\"", "\0")]
+    [InlineData("\"\\u{41}\"", "A")]
+    [InlineData("\"\\u{00000041}\"", "A")]
+    [InlineData("\"\\u{00e9}\"", "\u00E9")]
+    [InlineData("\"\\u{00E9}\"", "\u00E9")]
+    [InlineData("\"\\u{D7FF}\"", "\uD7FF")]
+    [InlineData("\"\\u{E000}\"", "\uE000")]
+    [InlineData("\"\\u{10000}\"", "\U00010000")]
+    [InlineData("\"\\u{1F600}\"", "\uD83D\uDE00")]
+    [InlineData("\"\\u{10FFFF}\"", "\U0010FFFF")]
+    [InlineData("\"\\u{10ffff}\"", "\U0010FFFF")]
+    public void Tokenize_BracedUnicodeEscape_DecodesBmpAndAstralCodePoints(string source, string expected)
+    {
+        Assert.Equal(expected, LexSingleString(source));
+    }
+
+    [Theory]
+    [InlineData("\"\\u{}\"", "Invalid Unicode escape sequence.", 1, 2, 1)]
+    [InlineData("\"\\u{1234\"", "Invalid Unicode escape sequence.", 1, 2, 1)]
+    [InlineData("\"\\u{\"", "Invalid Unicode escape sequence.", 1, 2, 1)]
+    [InlineData("\"\\u{12G4}\"", "Invalid Unicode escape sequence.", 1, 2, 1)]
+    [InlineData("\"\\u{110000}\"", "Invalid Unicode escape sequence: code point out of range.", 1, 2, 1)]
+    [InlineData("\"\\u{FFFFFF}\"", "Invalid Unicode escape sequence: code point out of range.", 1, 2, 1)]
+    [InlineData("\"\\u{D800}\"", "Invalid Unicode escape sequence: surrogate code point.", 1, 2, 1)]
+    [InlineData("\"\\u{DBFF}\"", "Invalid Unicode escape sequence: surrogate code point.", 1, 2, 1)]
+    [InlineData("\"\\u{DC00}\"", "Invalid Unicode escape sequence: surrogate code point.", 1, 2, 1)]
+    [InlineData("\"\\u{DFFF}\"", "Invalid Unicode escape sequence: surrogate code point.", 1, 2, 1)]
+    public void Tokenize_InvalidBracedUnicodeEscape_ThrowsWithMessageAndLocation(
+        string source,
+        string expectedMessage,
+        int expectedLine,
+        int expectedColumn,
+        int expectedStart)
+    {
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex(source));
+
+        Assert.Contains(expectedMessage, ex.Message);
+        Assert.Equal(expectedLine, ex.Location.Line);
+        Assert.Equal(expectedColumn, ex.Location.Column);
+        Assert.Equal(expectedStart, ex.Location.Start);
+    }
+
+    [Theory]
+    [InlineData("\"\\uD7FF\"", "\uD7FF")]
+    [InlineData("\"\\uE000\"", "\uE000")]
+    [InlineData("\"\\uD800\\uDC00\"", "\uD800\uDC00")]
+    [InlineData("\"\\uDBFF\\uDFFF\"", "\uDBFF\uDFFF")]
+    public void Tokenize_SurrogateBoundariesAndPairs_DecodeCorrectly(string source, string expected)
+    {
+        Assert.Equal(expected, LexSingleString(source));
+    }
+
+    [Theory]
+    [InlineData("\"\\uD800\"", "Invalid Unicode escape sequence: lone surrogate.")]
+    [InlineData("\"\\uD800a\"", "Invalid Unicode escape sequence: lone surrogate.")]
+    [InlineData("\"\\uD800\\n\"", "Invalid Unicode escape sequence: lone surrogate.")]
+    [InlineData("\"\\uDC00\"", "Invalid Unicode escape sequence: lone surrogate.")]
+    [InlineData("\"\\uDFFF\"", "Invalid Unicode escape sequence: lone surrogate.")]
+    [InlineData("\"\\uD800\\uDBFF\"", "Invalid Unicode escape sequence: invalid surrogate pair.")]
+    [InlineData("\"\\uD800\\uE000\"", "Invalid Unicode escape sequence: invalid surrogate pair.")]
+    [InlineData("\"\\uD800\\u0041\"", "Invalid Unicode escape sequence: invalid surrogate pair.")]
+    public void Tokenize_InvalidSurrogateEscape_ThrowsWithMessageAndLocation(string source, string expectedMessage)
+    {
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex(source));
+
+        Assert.Contains(expectedMessage, ex.Message);
+        Assert.Equal((1, 2, 1), (ex.Location.Line, ex.Location.Column, ex.Location.Start));
+    }
+
+    [Fact]
+    public void Tokenize_RawSurrogatePairInBlockString_IsAccepted()
+    {
+        Assert.Equal("\uD83D\uDE00", LexSingleString("\"\"\"\uD83D\uDE00\"\"\""));
+    }
+
+    [Theory]
+    [InlineData("\"", 0xD800, "b\"", 1, 3, 2)]
+    [InlineData("\"", 0xD800, "\"", 1, 3, 2)]
+    [InlineData("\"", 0xDC00, "b\"", 1, 3, 2)]
+    [InlineData("\"\"\"", 0xD800, "b\"\"\"", 1, 5, 4)]
+    [InlineData("\"\"\"", 0xDC00, "b\"\"\"", 1, 5, 4)]
+    public void Tokenize_RawLoneSurrogateInStringOrBlockString_ThrowsSyntaxException(
+        string prefix,
+        int surrogateCodeUnit,
+        string suffix,
+        int expectedLine,
+        int expectedColumn,
+        int expectedStart)
+    {
+        string source = $"{prefix}a{(char)surrogateCodeUnit}{suffix}";
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex(source));
+
+        Assert.Contains("Invalid surrogate character in string.", ex.Message);
+        Assert.Equal((expectedLine, expectedColumn, expectedStart), (ex.Location.Line, ex.Location.Column, ex.Location.Start));
+    }
+
+    [Fact]
+    public void Tokenize_BlockStringEscapedTripleQuoteBeforeClosingDelimiter_IncludesTripleQuote()
+    {
+        Assert.Equal("a\"\"\"", LexSingleString("\"\"\"a\\\"\"\"\"\"\""));
+    }
+
+    [Fact]
+    public void Tokenize_StringWithUnescapedNewline_ReportsUnterminatedMessageAndOpeningStart()
+    {
+        GraphQLSyntaxException ex = Assert.Throws<GraphQLSyntaxException>(() => Lex("  \"abc\ndef\""));
+
+        Assert.Contains("Unterminated string literal.", ex.Message);
+        Assert.Equal((1, 3, 2), (ex.Location.Line, ex.Location.Column, ex.Location.Start));
     }
 }

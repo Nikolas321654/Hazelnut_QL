@@ -9,4 +9,8 @@
         <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     </PropertyGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="HazelnutQL.Core.Tests" />
+    </ItemGroup>
+
 </Project>
