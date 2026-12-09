@@ -45,7 +45,6 @@ jobs:
         run: dotnet restore ${{ env.SOLUTION_PATH }}
 
       - name: Check code formatting (dotnet format)
-        if: false
         run: dotnet format ${{ env.SOLUTION_PATH }} --verify-no-changes --verbosity diagnostic
 
       - name: Build Solution
@@ -72,7 +71,7 @@ jobs:
     name: Mutation Testing (Stryker.NET)
     needs: build-and-test
     runs-on: ubuntu-latest
-    if: (github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop')
+    if: (github.event_name == 'pull_request' && (github.base_ref == 'develop' || github.base_ref == 'main')) || github.event_name == 'workflow_dispatch'
 
     steps:
       - name: Checkout repository
@@ -105,7 +104,6 @@ jobs:
         working-directory: ./HazelnutQL.Core.Tests
         run: >
           dotnet tool run dotnet-stryker
-          --project ../HazelnutQL.Core/HazelnutQL.Core.csproj
           --reporter "html"
           --reporter "progress"
           --reporter "cleartext"
