@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
 using HazelnutQL.Core.AST;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
-namespace HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.TypeSystem;
 
 public class ScalarType : IInputType, IOutputType
 {
@@ -11,11 +11,39 @@ public class ScalarType : IInputType, IOutputType
     private readonly Func<object, object?> _serialize;
     private readonly Func<ValueNode, object?>? _parseLiteral;
 
+    /// <summary>
+    /// Initializes a new custom scalar type using <paramref name="parseValue"/> for both variable and literal coercion.
+    /// </summary>
+    /// <param name="name">The GraphQL scalar type name.</param>
+    /// <param name="parseValue">
+    /// Coerces a non-null external variable value into its internal representation.
+    /// Throwing any non-fatal exception (such as <see cref="FormatException"/>, <see cref="ArgumentException"/>, or <see cref="OverflowException"/>)
+    /// records a GraphQL request error.
+    /// </param>
+    /// <param name="serialize">
+    /// Coerces a non-null internal value into its serialized output representation.
+    /// Throwing any non-fatal exception (including timeouts when the request is not cancelled) records a field execution error.
+    /// </param>
     public ScalarType(string name, Func<object, object?> parseValue, Func<object, object?> serialize)
         : this(name, parseValue, serialize, parseLiteral: null)
     {
     }
 
+    /// <summary>
+    /// Initializes a new custom scalar type with distinct variable and AST literal parsers.
+    /// </summary>
+    /// <param name="name">The GraphQL scalar type name.</param>
+    /// <param name="parseValue">
+    /// Coerces a non-null external variable value into its internal representation.
+    /// Any non-fatal exception thrown is reported as a GraphQL request error.
+    /// </param>
+    /// <param name="serialize">
+    /// Coerces a non-null internal value into its serialized output representation.
+    /// Any non-fatal exception thrown (when the request is not cancelled) is reported as a field execution error.
+    /// </param>
+    /// <param name="parseLiteral">
+    /// Optional parser for non-null AST literal nodes. Any non-fatal exception thrown is reported as a validation/request error.
+    /// </param>
     public ScalarType(
         string name,
         Func<object, object?> parseValue,
@@ -32,6 +60,8 @@ public class ScalarType : IInputType, IOutputType
     }
 
     public string Name { get; }
+
+    bool IInputType.IsInternalInputType => true;
 
     /// <summary>Coerces an external (variable) value to its internal representation.</summary>
     public object? ParseValue(object? value) => value is null || IsJsonNull(value) ? null : _parseValue(value);
