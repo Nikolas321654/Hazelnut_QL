@@ -44,7 +44,7 @@ public class NoFragmentCyclesRule : IValidationRule
             }
 
             colors[fragment.Name] = VisitColor.Gray;
-            dfsStack.Push(new DfsFrame(fragment.Name, CollectSpreadsBounded(fragment.SelectionSet, context.MaxDepth)));
+            dfsStack.Push(new DfsFrame(fragment.Name, CollectSpreads(fragment.SelectionSet)));
 
             while (dfsStack.Count > 0)
             {
@@ -72,37 +72,32 @@ public class NoFragmentCyclesRule : IValidationRule
 
                     case VisitColor.White:
                         colors[target.Name] = VisitColor.Gray;
-                        dfsStack.Push(new DfsFrame(target.Name, CollectSpreadsBounded(target.SelectionSet, context.MaxDepth)));
+                        dfsStack.Push(new DfsFrame(target.Name, CollectSpreads(target.SelectionSet)));
                         break;
                 }
             }
         }
     }
 
-    private static List<FragmentSpreadNode> CollectSpreadsBounded(SelectionSetNode rootSelectionSet, int maxDepth)
+    private static List<FragmentSpreadNode> CollectSpreads(SelectionSetNode rootSelectionSet)
     {
         List<FragmentSpreadNode> spreads = [];
-        Stack<(SelectionSetNode Set, int Depth)> stack = new();
-        stack.Push((rootSelectionSet, 0));
+        Stack<SelectionSetNode> stack = new();
+        stack.Push(rootSelectionSet);
 
         while (stack.Count > 0)
         {
-            (SelectionSetNode currentSet, int depth) = stack.Pop();
-            if (depth > maxDepth)
-            {
-                continue;
-            }
-
+            SelectionSetNode currentSet = stack.Pop();
             IReadOnlyList<ISelectionNode> selections = currentSet.Selections;
             for (int i = selections.Count - 1; i >= 0; i--)
             {
                 switch (selections[i])
                 {
                     case FieldNode { SelectionSet: not null } field:
-                        stack.Push((field.SelectionSet, depth + 1));
+                        stack.Push(field.SelectionSet);
                         break;
                     case InlineFragmentNode inline:
-                        stack.Push((inline.SelectionSet, depth + 1));
+                        stack.Push(inline.SelectionSet);
                         break;
                 }
             }

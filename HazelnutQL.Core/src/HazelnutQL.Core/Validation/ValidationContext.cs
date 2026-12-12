@@ -2,8 +2,8 @@ using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing.Lexer;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 using HazelnutQL.Core.Validation.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
@@ -21,22 +21,18 @@ public enum DirectiveLocation
 
 public class ValidationContext
 {
-    private const int DefaultMaxDepth = 256;
-
     private readonly List<GraphQLError> _errors = [];
     private readonly List<IGraphQLType?> _typeStack = [];
     private readonly List<FieldDefinition?> _fieldStack = [];
     private readonly HashSet<SourceLocation> _reportedDepthLocations = [];
-    private readonly int _maxDepth;
 
-    public ValidationContext(Schema.Schema schema, DocumentNode document, int maxDepth = DefaultMaxDepth)
+    public ValidationContext(Schema schema, DocumentNode document, ExecutionLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(document);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDepth);
         Schema = schema;
         Document = document;
-        _maxDepth = maxDepth;
+        Limits = limits ?? ExecutionLimits.Default;
 
         Dictionary<string, FragmentDefinitionNode> fragments = new(StringComparer.Ordinal);
 
@@ -54,11 +50,17 @@ public class ValidationContext
         Fragments = fragments;
     }
 
-    public Schema.Schema Schema { get; }
+    public Schema Schema { get; }
 
     public DocumentNode Document { get; }
 
-    public int MaxDepth => _maxDepth;
+    public ExecutionLimits Limits { get; }
+
+    internal int MaxDepth => Limits.MaxExpandedDepth;
+
+    internal bool ShouldAbortValidation { get; private set; }
+
+    internal int LastValidationWorkCount { get; set; }
 
     public IReadOnlyDictionary<string, FragmentDefinitionNode> Fragments { get; }
 
@@ -78,12 +80,14 @@ public class ValidationContext
     }
 
     public static IGraphQLType? Unwrap(IGraphQLType? type) =>
-        type is null ? null : HazelnutQL.Core.Schema.Schema.Unwrap(type);
+        type is null ? null : Schema.Unwrap(type);
+
+    internal void AbortValidation() => ShouldAbortValidation = true;
 
     public IGraphQLType? ResolveTypeNode(TypeNode typeNode)
     {
         ArgumentNullException.ThrowIfNull(typeNode);
-        return Schema.ResolveType(typeNode, _maxDepth);
+        return Schema.ResolveType(typeNode, Limits.MaxTypeDepth);
     }
 
     public void Walk(IASTVisitor visitor)
@@ -270,16 +274,17 @@ public class ValidationContext
 
     private bool CheckDepth(int depth, SourceLocation location)
     {
-        if (depth <= _maxDepth)
+        if (depth <= Limits.MaxExpandedDepth)
         {
             return true;
         }
 
         if (_reportedDepthLocations.Add(location))
         {
-            ReportError($"Query exceeds maximum validation nesting depth of {_maxDepth}.", location);
+            ReportError($"Query exceeds maximum validation nesting depth of {Limits.MaxExpandedDepth}.", location);
         }
 
+        AbortValidation();
         return false;
     }
 }
