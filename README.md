@@ -123,8 +123,9 @@ Engine correctness and boundary resilience are checked through a three-tier qual
     * Lexer invariants (token spans, a single EOF token, determinism, name/number/escape round trips).
     * Generated nested queries (random depth, optional alias) over a recursive schema: *the result shape mirrors the requested selection tree*.
     * Validator resilience against a 300-level nested AST (bounded walk instead of `StackOverflowException`).
+    * Unicode/surrogate lexer properties, AST round-trip properties, and automated differential lexer/parser oracle properties against `HotChocolate.Language` (`Properties/OracleDifferentialTests.cs`, test-project only).
 3. **Mutation Testing (Stryker.NET):**
-    * Scope configured in `HazelnutQL.Core.Tests/stryker-config.json`: `Parsing`, `Schema`, `Types`, `Validation`, `Execution`.
+    * Scope configured in `HazelnutQL.Core.Tests/stryker-config.json`: `AST`, `Parsing`, `Schema`, `Types`, `Validation`, `Execution`.
     * The break threshold (80 %) is defined only in that file; CI uses it unchanged.
 
 ```powershell

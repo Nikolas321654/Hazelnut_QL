@@ -2,7 +2,7 @@
 
 **Project:** Custom GraphQL Execution Engine
 
-**Specification baseline:** [GraphQL Specification, September 2025 edition](https://spec.graphql.org/September2025/). Every lexical, syntactic, validation and execution rule in this document refers to that edition unless a deviation is listed in section 2.5. The reference implementation used as a behavioural oracle is graphql-js 16.
+**Specification baseline:** [GraphQL Specification, September 2025 edition](https://spec.graphql.org/September2025/). Every lexical, syntactic, validation and execution rule in this document refers to that edition unless a deviation is listed in section 2.5. The specification behavioural reference is graphql-js 16, complemented in `HazelnutQL.Core.Tests` by automated differential lexer/parser oracle properties against `HotChocolate.Language` (test-project only; `HazelnutQL.Core` itself has zero external dependencies).
 
 ## 1. General Overview and System Goals
 
@@ -74,7 +74,7 @@ All validation rules from the GraphQL September 2025 specification (section 5) a
 6. **Variable Checks (`VariablesRule`):**
    * *Variable Uniqueness*, *Variables Are Input Types*, *All Variable Uses Defined*, *All Variables Used* (per operation, including across shared fragments), and *All Variable Usages Are Allowed* (including list/non-null compatibility and directive `if:` arguments).
 7. **Expanded Depth Check (`ExpandedDepthValidator`):**
-   * Runs upfront after cycle detection and before rules that traverse expanded selections, using the same depth unit as execution (`path` depth including schema list wrappers + spread depth in the current selection set, bounded by `ExecutionLimits.MaxExpandedDepth = 256`). Exceeding any limit aborts further validation with a single located error.
+   * Runs upfront after cycle detection and before rules that traverse expanded selections, using the same depth unit as execution (`path` depth including schema list wrappers + spread depth in the current selection set, bounded by `ExecutionLimits.MaxExpandedDepth = 256`). Uses bottom-up DAG dynamic programming to compute per-selection-set `(ImmediateSpreadDelta, PathSubtreeDelta)` summaries in linear $O(V + E)$ time (preventing exponential re-traversal on diamond fragment graphs and guaranteeing exact soundness across mixed spread/path reuse), with a bounded single-path descent to report the first violating `SourceLocation`. Exceeding any limit aborts further validation with a single located error.
 
 ### 2.4. Execution Core (Execution Engine)
 
@@ -190,10 +190,10 @@ Since the project is a pure algorithmic core, quality is guaranteed through thre
 2. **Property-Based Testing** (using *FsCheck* with full 32-bit `DoNotSize<int>` seeds and `Prop.Classify`):
    * Generation of nested queries with random depth, aliases, lists, and `@skip`/`@include` directives over a recursive schema, comparing the serialized JSON output against a full ground-truth model.
    * Null-bubbling property covering nullable and non-null parents, siblings, and aliases with exact error path verification.
-   * Unicode/surrogate lexer properties and AST round-trip properties.
+   * Unicode/surrogate lexer properties, AST round-trip properties, and automated differential lexer/parser oracle properties (`HotChocolate.Language` in `HazelnutQL.Core.Tests`).
 
 3. **Mutation Testing** (*Stryker.NET*):
-   * Scope: every implemented core module (`Parsing`, `Schema`, `Types`, `Validation`, `Execution`), configured in `HazelnutQL.Core.Tests/stryker-config.json`; the break threshold (80 %) is defined there and used unchanged by CI.
+   * Scope: every implemented core module (`AST`, `Parsing`, `Schema`, `Types`, `Validation`, `Execution`), configured in `HazelnutQL.Core.Tests/stryker-config.json`; the break threshold (80 %) is defined there and used unchanged by CI.
    * Automated injection of mutations into the core code (replacing `>` with `>=`, removing `if` conditions, inverting boolean values).
    * Verification that the artificial bugs are caught by the existing unit test suite (aiming for the highest possible *Mutation Score*).
 
