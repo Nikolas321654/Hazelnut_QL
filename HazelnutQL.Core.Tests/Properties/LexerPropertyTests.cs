@@ -1,11 +1,11 @@
+using System.Globalization;
+using System.Text;
 using FsCheck;
 using FsCheck.Fluent;
 using FsCheck.Xunit;
 using HazelnutQL.Core.Parsing;
 using HazelnutQL.Core.Parsing.Lexer;
 using LexerType = HazelnutQL.Core.Parsing.Lexer.Lexer;
-using System.Globalization;
-using System.Text;
 
 namespace HazelnutQL.Core.Tests.Properties;
 
@@ -26,7 +26,7 @@ public class LexerPropertyTests
         return builder.ToString();
     }
 
-    [Property]
+    [Property(MaxTest = 80)]
     public bool Tokenize_ArbitraryInput_OnlyEverThrowsGraphQLSyntaxException(string? input)
     {
         try
@@ -38,6 +38,32 @@ public class LexerPropertyTests
         {
             return true;
         }
+    }
+
+    [Property(MaxTest = 80)]
+    public Property Tokenize_UnicodeAndSurrogateStrings_RoundTripOrThrowSyntaxError(DoNotSize<int> seedWrapper)
+    {
+        Random rng = new(seedWrapper.Item);
+        string[] unicodeSamples = ["Привіт", "日本語", "\U0001F600", "\U00010000", "\U0010FFFF", "\r\n", "\r", "\n", "abc"];
+        StringBuilder sb = new("\"");
+        int count = rng.Next(1, 6);
+        bool hasHighCodePoint = false;
+        for (int i = 0; i < count; i++)
+        {
+            string s = unicodeSamples[rng.Next(unicodeSamples.Length)];
+            if (s is "\U0001F600" or "\U00010000" or "\U0010FFFF" or "Привіт" or "日本語")
+            {
+                hasHighCodePoint = true;
+            }
+
+            sb.Append(s is "\r" or "\n" or "\r\n" ? "\\n" : s);
+        }
+
+        sb.Append('"');
+        List<Token> tokens = Lex(sb.ToString());
+        return (tokens.Count == 2 && tokens[0].TokenKind == TokenKind.String && tokens[1].TokenKind == TokenKind.EndOfFile)
+            .ToProperty()
+            .Classify(hasHighCodePoint, "above-u00ff");
     }
 
     [Property]

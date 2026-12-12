@@ -1,10 +1,9 @@
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Execution.Interfaces;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
-namespace HazelnutQL.Core.Tests.Schema;
+namespace HazelnutQL.Core.Tests.TypeSystem;
 
 public class TypeSystemTests
 {
@@ -247,7 +246,7 @@ public class TypeSystemTests
     public void ObjectType_AddFieldAfterSchemaFreeze_ThrowsInvalidOperationException()
     {
         ObjectType query = new ObjectType("Query").AddField(new FieldDefinition("ok", ScalarTypes.Boolean));
-        _ = new GqlSchema(query);
+        _ = new Schema(query);
 
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
             query.AddField(new FieldDefinition("late", ScalarTypes.String)));
@@ -334,7 +333,7 @@ public class TypeSystemTests
         ObjectType extra = new ObjectType("Extra").AddField(new FieldDefinition("id", ScalarTypes.ID));
         UnionType union = new UnionType("SearchResult", _ => user).AddPossibleType(user);
         ObjectType query = new ObjectType("Query").AddField(new FieldDefinition("search", union));
-        _ = new GqlSchema(query);
+        _ = new Schema(query);
 
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => union.AddPossibleType(extra));
 

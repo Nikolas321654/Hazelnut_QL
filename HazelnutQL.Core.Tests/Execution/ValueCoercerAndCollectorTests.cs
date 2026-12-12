@@ -4,10 +4,9 @@ using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing;
 using HazelnutQL.Core.Parsing.Lexer;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 using HazelnutQL.Core.Validation;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
 
 namespace HazelnutQL.Core.Tests.Execution;
 
@@ -37,20 +36,6 @@ public class ValueCoercerAndCollectorTests
     }
 
     private static JsonElement ParseJson(string json) => JsonSerializer.Deserialize<JsonElement>(json);
-
-    [Fact]
-    public void ValueCoercer_ResolveTypeNode_ResolvesAndValidatesNulls()
-    {
-        GqlSchema schema = SchemaBuilder.Create()
-            .Query("Query", q => q.Field("ping", ScalarTypes.String))
-            .Build();
-
-        Assert.Equal("schema", Assert.Throws<ArgumentNullException>(() => ValueCoercer.ResolveTypeNode(null!, new NamedTypeNode { Name = "Int" })).ParamName);
-        Assert.Equal("typeNode", Assert.Throws<ArgumentNullException>(() => ValueCoercer.ResolveTypeNode(schema, null!)).ParamName);
-
-        Assert.Same(ScalarTypes.Int, ValueCoercer.ResolveTypeNode(schema, new NamedTypeNode { Name = "Int" }));
-        Assert.Null(ValueCoercer.ResolveTypeNode(schema, new NamedTypeNode { Name = "Missing" }));
-    }
 
     [Fact]
     public void ValueCoercer_CoerceRuntimeValue_HandlesJsonListsSingleItemsDictionariesAndErrors()
@@ -97,8 +82,8 @@ public class ValueCoercerAndCollectorTests
     [Fact]
     public void ValueCoercer_TryEvaluateArgumentValue_DistinguishesMissingVsPresentVariable()
     {
-        Dictionary<string, object?> emptyVars = new();
-        Dictionary<string, object?> nullVars = new() { ["x"] = null };
+        CoercedVariables emptyVars = CoercedVariables.Empty;
+        CoercedVariables nullVars = new(new Dictionary<string, object?> { ["x"] = null });
         VariableNode varNode = new() { Name = "x" };
 
         bool missing = ValueCoercer.TryEvaluateArgumentValue(varNode, ScalarTypes.Int, emptyVars, "x", out object? missingVal);
@@ -111,11 +96,10 @@ public class ValueCoercerAndCollectorTests
     }
 
     [Fact]
-    public void ValueCoercer_EvaluateAstValue_HandlesTypedListsVariablesNullsAndUntypedLiterals()
+    public void ValueCoercer_EvaluateAstValue_HandlesTypedListsVariablesAndNulls()
     {
-        Dictionary<string, object?> vars = new() { ["v"] = 99 };
+        CoercedVariables vars = new(new Dictionary<string, object?> { ["v"] = 99 });
 
-        Assert.Equal(99, ValueCoercer.EvaluateAstValue(new VariableNode { Name = "v" }, null, vars, "v"));
         Assert.Equal(99, ValueCoercer.EvaluateAstValue(new VariableNode { Name = "v" }, ScalarTypes.Int, vars, "v"));
         Assert.Null(ValueCoercer.EvaluateAstValue(new NullValueNode(), ScalarTypes.Int, vars, "v"));
 
@@ -136,58 +120,27 @@ public class ValueCoercerAndCollectorTests
 
         Assert.Throws<FormatException>(() =>
             ValueCoercer.EvaluateAstValue(new IntValueNode { Value = "5" }, new ObjectType("User"), vars, "bad"));
-
-        // Untyped literal extraction (expectedType: null):
-        Assert.Equal(42L, ValueCoercer.EvaluateAstValue(new IntValueNode { Value = "42" }, null, vars, "u"));
-        Assert.Equal(1.5, ValueCoercer.EvaluateAstValue(new FloatValueNode { Value = "1.5" }, null, vars, "u"));
-        Assert.Equal("hi", ValueCoercer.EvaluateAstValue(new StringValueNode { Value = "hi" }, null, vars, "u"));
-        Assert.Equal(true, ValueCoercer.EvaluateAstValue(new BooleanValueNode { Value = true }, null, vars, "u"));
-        Assert.Equal("ASC", ValueCoercer.EvaluateAstValue(new EnumValueNode { Value = "ASC" }, null, vars, "u"));
-        Assert.Null(ValueCoercer.EvaluateAstValue(new NullValueNode(), null, vars, "u"));
-
-        List<object?> untypedList = Assert.IsType<List<object?>>(
-            ValueCoercer.EvaluateAstValue(new ListValueNode { Values = [new IntValueNode { Value = "1" }] }, null, vars, "u"));
-        Assert.Equal([1L], untypedList);
-
-        Dictionary<string, object?> untypedObj = Assert.IsType<Dictionary<string, object?>>(
-            ValueCoercer.EvaluateAstValue(
-                new ObjectValueNode { Fields = [new ObjectFieldNode { Name = "a", Value = new BooleanValueNode { Value = false } }] },
-                null,
-                vars,
-                "u"));
-        Assert.Equal(false, untypedObj["a"]);
-
-        Assert.Throws<FormatException>(() =>
-            ValueCoercer.EvaluateAstValue(new IntValueNode { Value = "99999999999999999999999" }, null, vars, "u"));
-        Assert.Throws<FormatException>(() =>
-            ValueCoercer.EvaluateAstValue(new FloatValueNode { Value = "1e400" }, null, vars, "u"));
-        Assert.Throws<FormatException>(() =>
-            ValueCoercer.EvaluateAstValue(new CustomValueNode(), null, vars, "u"));
     }
 
     [Fact]
     public void ValueCoercer_EvaluateAstValue_ExceedingMaxValueDepth_ThrowsFormatException()
     {
         ValueNode deepTyped = new IntValueNode { Value = "1" };
-        ValueNode deepUntyped = new IntValueNode { Value = "1" };
         IGraphQLType deepListType = ScalarTypes.Int;
         for (int i = 0; i < 130; i++)
         {
             deepTyped = new ListValueNode { Values = [deepTyped] };
-            deepUntyped = new ListValueNode { Values = [deepUntyped] };
             deepListType = deepListType.ListOf();
         }
 
         Assert.Throws<FormatException>(() =>
-            ValueCoercer.EvaluateAstValue(deepTyped, deepListType, new Dictionary<string, object?>(), "deepTyped"));
-        Assert.Throws<FormatException>(() =>
-            ValueCoercer.EvaluateAstValue(deepUntyped, null, new Dictionary<string, object?>(), "deepUntyped"));
+            ValueCoercer.EvaluateAstValue(deepTyped, deepListType, CoercedVariables.Empty, "deepTyped"));
     }
 
     [Fact]
     public void FieldCollector_DepthLimitDirectivesAndFragmentEdgeCases_BehaveAsSpecified()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("ping", ScalarTypes.String))
             .Build();
         DocumentNode doc = Parser.Parse("""
@@ -220,7 +173,7 @@ public class ValueCoercerAndCollectorTests
             schema.Query,
             op.SelectionSet,
             fragments,
-            new Dictionary<string, object?>(),
+            CoercedVariables.Empty,
             new HashSet<string>(StringComparer.Ordinal));
 
         Assert.True(collected.ContainsKey("fromF1"));
@@ -229,12 +182,12 @@ public class ValueCoercerAndCollectorTests
         Assert.False(collected.ContainsKey("skippedInline"));
         Assert.False(collected.ContainsKey("skippedSpread"));
 
-        Assert.Throws<InvalidOperationException>(() => FieldCollector.CollectFields(
+        Assert.Throws<GraphQLRequestException>(() => FieldCollector.CollectFields(
             schema,
             schema.Query,
             op.SelectionSet,
             fragments,
-            new Dictionary<string, object?>(),
+            CoercedVariables.Empty,
             new HashSet<string>(StringComparer.Ordinal),
             currentDepth: 2,
             maxDepth: 1));
@@ -268,14 +221,14 @@ public class ValueCoercerAndCollectorTests
     }
 
     [Fact]
-    public async Task HazelnutQlEngine_DefaultAndCustomConstructors_ExecuteQueries()
+    public async Task GraphQLEngine_DefaultAndCustomConstructors_ExecuteQueries()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("hello", ScalarTypes.String, _ => "world"))
             .Build();
 
-        HazelnutQlEngine defaultEngine = new();
-        HazelnutQlEngine customEngine = new(new ValidationEngine(), new ExecutionEngine());
+        GraphQLEngine defaultEngine = new();
+        GraphQLEngine customEngine = new(new ValidationEngine(), new ExecutionEngine());
 
         ExecutionResult res1 = await defaultEngine.ExecuteAsync(schema, "{ hello }");
         ExecutionResult res2 = await customEngine.ExecuteAsync(schema, "{ hello }");

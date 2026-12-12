@@ -3,10 +3,9 @@ using System.Text.Json;
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 using HazelnutQL.Core.Validation;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
 
 namespace HazelnutQL.Core.Tests.Execution;
 
@@ -60,7 +59,7 @@ public class ExecutionEngineTests
     [Fact]
     public async Task GraphQLEngine_NullArgumentsAndCanceledToken_ThrowExpectedExceptions()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("ping", ScalarTypes.String))
             .Build();
         GraphQLEngine engine = new();
@@ -76,7 +75,7 @@ public class ExecutionEngineTests
     [Fact]
     public async Task GraphQLEngine_SyntaxError_ReturnsNullDataAndSyntaxError()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("ping", ScalarTypes.String))
             .Build();
         GraphQLEngine engine = new();
@@ -92,7 +91,7 @@ public class ExecutionEngineTests
     [Fact]
     public async Task GraphQLEngine_OperationSelection_SelectsByNameAndRejectsMissingOrUnknownOrEmpty()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("a", ScalarTypes.Int, _ => 1)
                 .Field("b", ScalarTypes.Int, _ => 2))
@@ -121,12 +120,12 @@ public class ExecutionEngineTests
     [Fact]
     public async Task ExecutionEngine_NullGuardsAndCanceledToken_ThrowExpectedExceptions()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("ping", ScalarTypes.String))
             .Build();
         DocumentNode doc = Parser.Parse("{ ping }");
         OperationDefinitionNode op = Assert.IsType<OperationDefinitionNode>(doc.Definitions[0]);
-        Dictionary<string, object?> vars = new();
+        CoercedVariables vars = CoercedVariables.Empty;
         ExecutionEngine engine = new();
 
         await Assert.ThrowsAsync<ArgumentNullException>(() => engine.ExecuteAsync(null!, doc, op, vars));
@@ -136,19 +135,19 @@ public class ExecutionEngineTests
 
         using CancellationTokenSource cts = new();
         cts.Cancel();
-        await Assert.ThrowsAsync<OperationCanceledException>(() => engine.ExecuteAsync(schema, doc, op, vars, cts.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => engine.ExecuteAsync(schema, doc, op, vars, cancellationToken: cts.Token));
     }
 
     [Fact]
     public async Task ExecutionEngine_MissingMutationRoot_ReturnsErrorWithoutData()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("ping", ScalarTypes.String))
             .Build();
         DocumentNode doc = Parser.Parse("mutation { ping }");
         OperationDefinitionNode op = Assert.IsType<OperationDefinitionNode>(doc.Definitions[0]);
 
-        ExecutionResult result = await new ExecutionEngine().ExecuteAsync(schema, doc, op, new Dictionary<string, object?>());
+        ExecutionResult result = await new ExecutionEngine().ExecuteAsync(schema, doc, op, CoercedVariables.Empty);
 
         Assert.Null(result.Data);
         Assert.Contains(result.Errors, e => e.Message.Contains("Schema does not define a Mutation root type.", StringComparison.Ordinal));
@@ -159,19 +158,19 @@ public class ExecutionEngineTests
     {
         SchemaBuilder builder = SchemaBuilder.Create();
         ObjectType itemType = builder.Object("Item", t => t.Field("id", ScalarTypes.ID));
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("item", itemType, _ => new object()))
             .Build();
 
         DocumentNode rootBadDir = Parser.Parse("{ item @skip(if: \"bad\") { id } }");
         ExecutionResult rootErr = await new ExecutionEngine().ExecuteAsync(
-            schema, rootBadDir, Assert.IsType<OperationDefinitionNode>(rootBadDir.Definitions[0]), new Dictionary<string, object?>());
+            schema, rootBadDir, Assert.IsType<OperationDefinitionNode>(rootBadDir.Definitions[0]), CoercedVariables.Empty);
         Assert.Null(rootErr.Data);
         Assert.Contains(rootErr.Errors, e => e.Message.Contains("Boolean cannot represent", StringComparison.Ordinal));
 
         DocumentNode nestedBadDir = Parser.Parse("{ item { id @include(if: \"bad\") } unknownField }");
         ExecutionResult nestedErr = await new ExecutionEngine().ExecuteAsync(
-            schema, nestedBadDir, Assert.IsType<OperationDefinitionNode>(nestedBadDir.Definitions[0]), new Dictionary<string, object?>());
+            schema, nestedBadDir, Assert.IsType<OperationDefinitionNode>(nestedBadDir.Definitions[0]), CoercedVariables.Empty);
         Assert.NotNull(nestedErr.Data);
         Assert.Null(nestedErr.Data!["item"]);
         Assert.Null(nestedErr.Data!["unknownField"]);
@@ -186,7 +185,7 @@ public class ExecutionEngineTests
         ObjectType itemType = builder.Object("Item", t => t
             .Field("name", ScalarTypes.String)
             .Field("missing", ScalarTypes.String));
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("ro", itemType, _ => new Dictionary<string, object?> { ["name"] = "from-ro" })
             .Field("rw", itemType, _ => new MutableDictOnly(new Dictionary<string, object?> { ["name"] = "from-rw" }))
             .Field("poco", itemType, _ => new object()))
@@ -211,7 +210,7 @@ public class ExecutionEngineTests
     [Fact]
     public async Task ExecutionEngine_BuildArguments_AppliesFieldDefaultWhenVariableOmittedAndIgnoresUnknownAstArg()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("items", ScalarTypes.Int,
                     ctx => ctx.Arguments["limit"],
@@ -221,7 +220,7 @@ public class ExecutionEngineTests
         DocumentNode doc = Parser.Parse("query($limit: Int) { items(limit: $limit, extra: 1) }");
         OperationDefinitionNode op = Assert.IsType<OperationDefinitionNode>(doc.Definitions[0]);
 
-        ExecutionResult result = await new ExecutionEngine().ExecuteAsync(schema, doc, op, new Dictionary<string, object?>());
+        ExecutionResult result = await new ExecutionEngine().ExecuteAsync(schema, doc, op, CoercedVariables.Empty);
 
         Assert.False(result.HasErrors);
         Assert.Equal(25, result.Data!["items"]);
@@ -231,7 +230,7 @@ public class ExecutionEngineTests
     public async Task ExecutionEngine_ResolverThrowsAndCancellation_HandlesErrorVsCancellation()
     {
         using CancellationTokenSource cts = new();
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("nullableBoom", ScalarTypes.String, _ => throw new InvalidOperationException("NullableBoom"))
                 .Field("ok", ScalarTypes.String, _ => "fine"))
@@ -256,7 +255,7 @@ public class ExecutionEngineTests
         ScalarType nullOnSerialize = new("NullOut", v => v, _ => null);
         CustomOutputType unsupportedOutput = new("CustomOut");
 
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("badNullableInt", ScalarTypes.Int, _ => "not-int")
                 .Field("badNonNullInt", ScalarTypes.Int.NonNull(), _ => "not-int")
@@ -281,7 +280,7 @@ public class ExecutionEngineTests
 
         DocumentNode unsupportedDoc = Parser.Parse("{ unsupported }");
         ExecutionResult unsupportedRes = await new ExecutionEngine().ExecuteAsync(
-            schema, unsupportedDoc, Assert.IsType<OperationDefinitionNode>(unsupportedDoc.Definitions[0]), new Dictionary<string, object?>());
+            schema, unsupportedDoc, Assert.IsType<OperationDefinitionNode>(unsupportedDoc.Definitions[0]), CoercedVariables.Empty);
         Assert.Contains(unsupportedRes.Errors, e => e.Message.Contains("Unsupported output type 'CustomOut'.", StringComparison.Ordinal));
     }
 
@@ -289,7 +288,7 @@ public class ExecutionEngineTests
     public async Task ExecutionEngine_ListCompletion_HandlesJsonArraysNonEnumerablesThrowingEnumeratorsAndBubbling()
     {
         bool disposed = false;
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("jsonOk", ScalarTypes.Int.ListOf(), _ => ParseJson("[1, 2, 3]"))
                 .Field("jsonNonNullFail", ScalarTypes.Int.NonNull().ListOf(), _ => ParseJson("[1, null, 3]"))
@@ -323,18 +322,23 @@ public class ExecutionEngineTests
     }
 
     [Fact]
-    public async Task ExecutionEngine_ListEnumeratorCancellation_PropagatesOperationCanceledException()
+    public async Task ExecutionEngine_ListEnumeratorOperationCanceledWhileRequestActive_RecordsExecutionError()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
-                .Field("cancelStart", ScalarTypes.Int.ListOf(), _ => new GetEnumeratorThrowsEnumerable(new OperationCanceledException()))
-                .Field("cancelMove", ScalarTypes.Int.ListOf(), _ => new MoveNextThrowsEnumerable(new OperationCanceledException(), () => { })))
+                .Field("cancelStart", ScalarTypes.Int.ListOf(), _ => new GetEnumeratorThrowsEnumerable(new OperationCanceledException("StartTimeout")))
+                .Field("cancelMove", ScalarTypes.Int.ListOf(), _ => new MoveNextThrowsEnumerable(new OperationCanceledException("MoveTimeout"), () => { })))
             .Build();
 
         GraphQLEngine engine = new();
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() => engine.ExecuteAsync(schema, "{ cancelStart }"));
-        await Assert.ThrowsAsync<OperationCanceledException>(() => engine.ExecuteAsync(schema, "{ cancelMove }"));
+        ExecutionResult startRes = await engine.ExecuteAsync(schema, "{ cancelStart }");
+        Assert.Null(startRes.Data!["cancelStart"]);
+        Assert.Contains(startRes.Errors, e => e.Message == "StartTimeout" && e.Path is ["cancelStart"]);
+
+        ExecutionResult moveRes = await engine.ExecuteAsync(schema, "{ cancelMove }");
+        Assert.Null(moveRes.Data!["cancelMove"]);
+        Assert.Contains(moveRes.Errors, e => e.Message == "MoveTimeout" && e.Path is ["cancelMove"]);
     }
 
     [Fact]
@@ -355,7 +359,7 @@ public class ExecutionEngineTests
             _ => userType
         }, userType);
 
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("uNull", union, _ => "null")
             .Field("uUnreg", union, _ => "unregistered")
             .Field("uThrow", union, _ => "throw")
@@ -386,7 +390,10 @@ public class ExecutionEngineTests
         Assert.Equal("1", mergedUser["id"]);
         Assert.Equal("Alice", mergedUser["name"]);
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            engine.ExecuteAsync(schema, "{ uCancel { ... on User { id } } }"));
+        ExecutionResult cancelRes = await engine.ExecuteAsync(schema, "{ uCancel { ... on User { id } } }");
+        Assert.NotNull(cancelRes.Data);
+        Assert.Null(cancelRes.Data["uCancel"]);
+        GraphQLError cancelErr = Assert.Single(cancelRes.Errors);
+        Assert.Equal(["uCancel"], cancelErr.Path!);
     }
 }

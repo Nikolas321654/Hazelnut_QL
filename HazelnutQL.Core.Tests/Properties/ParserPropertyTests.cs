@@ -31,10 +31,10 @@ public class ParserPropertyTests
         }
     }
 
-    [Property(MaxTest = 50)]
-    public bool Parse_GeneratedDocument_RoundTripsNormalizedAstAndMaintainsSpanInvariants(int seed)
+    [Property(MaxTest = 60)]
+    public bool Parse_GeneratedDocument_RoundTripsNormalizedAstAndMaintainsSpanInvariants(DoNotSize<int> seedWrapper)
     {
-        Random rng = new(seed);
+        Random rng = new(seedWrapper.Item);
         DocumentNode model = GenerateDocumentModel(rng);
 
         string compactSource = PrintDocument(model, rng, injectTrivia: false);

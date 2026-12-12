@@ -1,10 +1,10 @@
 using FsCheck;
+using FsCheck.Fluent;
 using FsCheck.Xunit;
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
 namespace HazelnutQL.Core.Tests.Properties;
 
@@ -127,7 +127,7 @@ public class SchemaAndAstPropertyTests
         {
             try
             {
-                _ = new GqlSchema(query);
+                _ = new Schema(query);
                 return false;
             }
             catch (InvalidOperationException)
@@ -136,7 +136,7 @@ public class SchemaAndAstPropertyTests
             }
         }
 
-        GqlSchema schema = new(query);
+        Schema schema = new(query);
 
         foreach (IGraphQLType expectedType in expectedReachableNamedTypes)
         {
@@ -188,7 +188,7 @@ public class SchemaAndAstPropertyTests
     {
         Random rng = new(seed);
         ObjectType user = new ObjectType("User").AddField(new FieldDefinition("id", ScalarTypes.ID));
-        GqlSchema schema = new(new ObjectType("Query").AddField(new FieldDefinition("user", user)));
+        Schema schema = new(new ObjectType("Query").AddField(new FieldDefinition("user", user)));
 
         bool useKnownType = rng.Next(4) != 0;
         string baseName = useKnownType
@@ -202,12 +202,14 @@ public class SchemaAndAstPropertyTests
         string expectedPrinted = baseName;
         bool hasAdjacentNonNull = false;
 
+        int listCount = 0;
         for (int i = 0; i < wrapperCount; i++)
         {
             if (rng.Next(2) == 0)
             {
                 current = new ListTypeNode { ElementType = current };
                 expectedPrinted = $"[{expectedPrinted}]";
+                listCount++;
             }
             else
             {
@@ -221,7 +223,7 @@ public class SchemaAndAstPropertyTests
             }
         }
 
-        int totalDepth = wrapperCount + 1;
+        int totalDepth = listCount + 1;
         bool shouldResolve = useKnownType && !hasAdjacentNonNull && totalDepth <= maxDepth;
 
         IGraphQLType? resolved = schema.ResolveType(current, maxDepth);
@@ -233,7 +235,7 @@ public class SchemaAndAstPropertyTests
         return resolved is not null
             && resolved.Name == expectedPrinted
             && resolved.ToString() == expectedPrinted
-            && ReferenceEquals(GqlSchema.Unwrap(resolved), schema.GetType(baseName));
+            && ReferenceEquals(Schema.Unwrap(resolved), schema.GetType(baseName));
     }
 
     [Property(MaxTest = 100)]
@@ -269,8 +271,12 @@ public class SchemaAndAstPropertyTests
     }
 
     [Property(MaxTest = 80)]
-    public bool FieldNode_ResponseKey_EqualsAliasWhenNonNullOtherwiseName(NonEmptyString fieldName, string? alias)
+    public Property FieldNode_ResponseKey_EqualsAliasWhenNonNullOtherwiseName(
+        NonEmptyString fieldName,
+        NonEmptyString aliasGen,
+        bool useAlias)
     {
+        string? alias = useAlias ? aliasGen.Get : null;
         FieldNode node = new()
         {
             Name = fieldName.Get,
@@ -280,9 +286,13 @@ public class SchemaAndAstPropertyTests
         ISelectionNode selection = node;
         string expectedKey = alias ?? fieldName.Get;
 
-        return node.ResponseKey == expectedKey
+        bool ok = node.ResponseKey == expectedKey
             && ReferenceEquals(selection.Directives, node.Directives)
             && selection.Location == node.Location;
+
+        return ok.ToProperty()
+            .Classify(alias is null, "null-alias")
+            .Classify(alias is not null, "non-null-alias");
     }
 
     private static void RegisterReachableExpectation(

@@ -2,10 +2,9 @@ using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing;
 using HazelnutQL.Core.Parsing.Lexer;
-using HazelnutQL.Core.Schema;
+using HazelnutQL.Core.TypeSystem;
 using HazelnutQL.Core.Validation;
 using HazelnutQL.Core.Validation.Interfaces;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
 
 namespace HazelnutQL.Core.Tests.Validation;
 
@@ -69,7 +68,7 @@ public class ValidationTests
         }
     }
 
-    private static GqlSchema CreateTestSchema()
+    private static Schema CreateTestSchema()
     {
         SchemaBuilder builder = SchemaBuilder.Create();
 
@@ -93,17 +92,17 @@ public class ValidationTests
     }
 
     [Fact]
-    public void ValidationEngine_DefaultRules_ContainsSevenRulesInPipeline()
+    public void ValidationEngine_DefaultRules_ContainsAllEightRulesInPipeline()
     {
         IReadOnlyList<IValidationRule> rules = ValidationEngine.DefaultRules();
 
-        Assert.Equal(7, rules.Count);
+        Assert.Equal(8, rules.Count);
     }
 
     [Fact]
     public void ValidationEngine_NullArguments_ThrowArgumentNullException()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("{ user(id: \"1\") { id } }");
         ValidationEngine engine = new();
 
@@ -114,7 +113,7 @@ public class ValidationTests
     [Fact]
     public void ValidationEngine_DocumentWithoutOperations_ReportsErrorWithoutRunningRules()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         RecordingRule customRule = new();
         ValidationEngine engine = new([customRule]);
 
@@ -129,7 +128,7 @@ public class ValidationTests
     [Fact]
     public void ValidationEngine_ValidQuery_ProducesNoErrors()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query GetUser($id: ID!, $showAge: Boolean = true) {
               user(id: $id) {
@@ -149,21 +148,21 @@ public class ValidationTests
     }
 
     [Fact]
-    public void ValidationContext_ConstructorGuards_ThrowForNullOrNonPositiveMaxDepth()
+    public void ValidationContext_ConstructorGuards_ThrowForNullArguments()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("{ user(id: \"1\") { id } }");
 
         Assert.Equal("schema", Assert.Throws<ArgumentNullException>(() => new ValidationContext(null!, doc)).ParamName);
         Assert.Equal("document", Assert.Throws<ArgumentNullException>(() => new ValidationContext(schema, null!)).ParamName);
-        Assert.Equal("maxDepth", Assert.Throws<ArgumentOutOfRangeException>(() => new ValidationContext(schema, doc, 0)).ParamName);
-        Assert.Equal("maxDepth", Assert.Throws<ArgumentOutOfRangeException>(() => new ValidationContext(schema, doc, -1)).ParamName);
+        Assert.Equal("maxExpandedDepth", Assert.Throws<ArgumentOutOfRangeException>(() => new ExecutionLimits(maxExpandedDepth: 0)).ParamName);
+        Assert.Equal("maxExpandedDepth", Assert.Throws<ArgumentOutOfRangeException>(() => new ExecutionLimits(maxExpandedDepth: -1)).ParamName);
     }
 
     [Fact]
     public void ValidationContext_DuplicateFragmentDefinitions_ReportsErrorOnConstruction()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             { user(id: "1") { ...F } }
             fragment F on User { id }
@@ -180,7 +179,7 @@ public class ValidationTests
     [Fact]
     public void ValidationContext_NullHelpersAndUnwrap_BehaveAsContracted()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("{ user(id: \"1\") { id } }");
         ValidationContext context = new(schema, doc);
 
@@ -193,7 +192,7 @@ public class ValidationTests
     [Fact]
     public void ValidationContext_WalkWithNoOpAndRecordingVisitor_ExercisesAllVisitorHooksAndResetsStacks()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query Q($id: ID! @varDir) @opDir {
               user(id: $id) @fieldDir {
@@ -236,7 +235,7 @@ public class ValidationTests
     [Fact]
     public void ValidationContext_WalkExceedingMaxDepth_ReportsDepthErrorAcrossOperationFragmentFieldAndInline()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             {
               user(id: "1") {
@@ -252,7 +251,7 @@ public class ValidationTests
             }
             """);
 
-        ValidationContext context = new(schema, doc, maxDepth: 1);
+        ValidationContext context = new(schema, doc, new ExecutionLimits(maxExpandedDepth: 1));
         context.Walk(new NoOpAstVisitor());
 
         Assert.Contains(context.Errors, e => e.Message.Contains("Query exceeds maximum validation nesting depth of 1.", StringComparison.Ordinal));
@@ -261,7 +260,7 @@ public class ValidationTests
     [Fact]
     public void ValidationContext_WalkExceedingMaxDepthAtRootOperationAndFragment_StopsImmediately()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         SourceLocation loc = new(1, 1, 0, 5);
         DocumentNode doc = new()
         {
@@ -283,13 +282,13 @@ public class ValidationTests
             ]
         };
 
-        ValidationContext context = new(schema, doc, maxDepth: 1);
+        ValidationContext context = new(schema, doc, new ExecutionLimits(maxExpandedDepth: 1));
         context.Walk(new NoOpAstVisitor());
 
         Assert.Contains(context.Errors, e => e.Message.Contains("Query exceeds maximum validation nesting depth of 1.", StringComparison.Ordinal));
 
         DocumentNode nestedDoc = Parser.Parse("{ user(id: \"1\") { ... on User { id } } }");
-        ValidationContext shallowContext = new(schema, nestedDoc, maxDepth: 2);
+        ValidationContext shallowContext = new(schema, nestedDoc, new ExecutionLimits(maxExpandedDepth: 2));
         shallowContext.Walk(new NoOpAstVisitor());
         Assert.Contains(shallowContext.Errors, e => e.Message.Contains("Query exceeds maximum validation nesting depth of 2.", StringComparison.Ordinal));
     }
@@ -304,7 +303,7 @@ public class ValidationTests
     [Fact]
     public void OperationDefinitionsRule_MultipleNamedOperationsWithDistinctNames_Succeeds()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("ping", ScalarTypes.String))
             .Mutation("Mutation", m => m.Field("pong", ScalarTypes.String))
             .Build();
@@ -318,7 +317,7 @@ public class ValidationTests
     [Fact]
     public void OperationDefinitionsRule_AnonymousOperationWithOtherOperations_ReportsError()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("{ user(id: \"1\") { id } } query Named { users { id } }");
 
         IReadOnlyList<GraphQLError> errors = new ValidationEngine([new OperationDefinitionsRule()]).Validate(schema, doc);
@@ -330,7 +329,7 @@ public class ValidationTests
     [Fact]
     public void OperationDefinitionsRule_DuplicateOperationNames_ReportsError()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q.Field("ping", ScalarTypes.String))
             .Mutation("Mutation", m => m.Field("pong", ScalarTypes.String))
             .Build();
@@ -352,7 +351,7 @@ public class ValidationTests
     [Fact]
     public void NoFragmentCyclesRule_DiamondDagAndMissingFragment_ProducesNoCycleErrors()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             {
               user(id: "1") {
@@ -383,7 +382,7 @@ public class ValidationTests
     [Fact]
     public void NoFragmentCyclesRule_DirectAndNestedInlineOrFieldCycles_ReportsCycleErrors()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             {
               user(id: "1") {
@@ -416,7 +415,7 @@ public class ValidationTests
     [Fact]
     public void NoFragmentCyclesRule_NestedFieldSelectionAndMaxDepthCutoff_HandlesBoundedTraversal()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             {
               user(id: "1") {
@@ -434,7 +433,6 @@ public class ValidationTests
         new NoFragmentCyclesRule().Validate(normalContext);
         Assert.Contains(normalContext.Errors, e => e.Message.Contains("Cannot spread fragment 'Outer' within itself", StringComparison.Ordinal));
 
-        ValidationContext depthZeroContext = new(schema, doc, maxDepth: 1);
         DocumentNode deepDoc = Parser.Parse("""
             { user(id: "1") { ...Outer } }
             fragment Outer on Query {
@@ -445,8 +443,8 @@ public class ValidationTests
               }
             }
             """);
-        ValidationContext deepContext = new(schema, deepDoc, maxDepth: 1);
+        ValidationContext deepContext = new(schema, deepDoc, new ExecutionLimits(maxExpandedDepth: 1));
         new NoFragmentCyclesRule().Validate(deepContext);
-        Assert.Empty(deepContext.Errors);
+        Assert.Contains(deepContext.Errors, e => e.Message.Contains("Cannot spread fragment 'Outer' within itself", StringComparison.Ordinal));
     }
 }

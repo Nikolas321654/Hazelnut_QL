@@ -1,9 +1,8 @@
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.Schema;
+using HazelnutQL.Core.TypeSystem;
 using HazelnutQL.Core.Validation;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
 
 namespace HazelnutQL.Core.Tests.Validation;
 
@@ -11,7 +10,7 @@ public class OverlappingFieldsCanBeMergedTests
 {
     private sealed class CustomValueNode : ValueNode;
 
-    private static GqlSchema CreateMergeSchema()
+    private static Schema CreateMergeSchema()
     {
         SchemaBuilder builder = SchemaBuilder.Create();
 
@@ -71,7 +70,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_CompatibleMergesWithReorderedArgumentsAndDisjointUnionShapes_ProducesNoErrors()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             query($a: Int) {
               user(id: "1", flag: true, limit: $a, ratio: 1.5, tags: ["x", "y"], filter: { k: null, mode: ASC }) {
@@ -103,7 +102,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_DifferentFieldNamesOnOverlappingParents_ReportsConflicts()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             {
               user(id: "1") {
@@ -134,7 +133,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_OverlappingUnionsAndUnionObjectPair_ChecksParentOverlap()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             {
               search {
@@ -162,7 +161,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_IncompatibleResponseShapesAcrossDisjointTypes_ReportsTypeConflicts()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             {
               search {
@@ -199,7 +198,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_DifferingArgumentsAcrossAllValueNodeKinds_ReportsArgumentConflicts()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             query($v1: Int, $v2: Int) {
               diffCount1: user(id: "1") { id }
@@ -252,7 +251,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_CustomValueNodeAndMaxDepthInAreValuesEqual_HandlesEdgeCases()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode customDoc = new()
         {
             Definitions =
@@ -291,15 +290,15 @@ public class OverlappingFieldsCanBeMergedTests
               user(tags: [[["a"]]]) { id }
             }
             """);
-        ValidationContext shallowContext = new(schema, deepArgDoc, maxDepth: 2);
+        ValidationContext shallowContext = new(schema, deepArgDoc, new ExecutionLimits(maxValueDepth: 2));
         new OverlappingFieldsCanBeMergedRule().Validate(shallowContext);
-        Assert.Contains(shallowContext.Errors, e => e.Message.Contains("differing arguments", StringComparison.Ordinal));
+        Assert.Contains(shallowContext.Errors, e => e.Message.Contains("Value exceeds maximum nesting depth of 2.", StringComparison.Ordinal));
     }
 
     [Fact]
     public void Validate_CrossSelectionSetConflictsAndSymmetricPairDeduplication_ReportsEachConflictOnce()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             query Q1 {
               ...F1
@@ -335,7 +334,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_FragmentSpreadCyclesAndDepthLimit_TerminateSafely()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             {
               ...A
@@ -351,7 +350,7 @@ public class OverlappingFieldsCanBeMergedTests
             }
             """);
 
-        ValidationContext context = new(schema, doc, maxDepth: 1);
+        ValidationContext context = new(schema, doc, new ExecutionLimits(maxExpandedDepth: 1));
         new OverlappingFieldsCanBeMergedRule().Validate(context);
 
         Assert.Empty(context.Errors);
@@ -360,7 +359,7 @@ public class OverlappingFieldsCanBeMergedTests
     [Fact]
     public void Validate_UnionParentOverlapUntypedInlineAndNodePairDeduplication_CoversRemainingBranches()
     {
-        GqlSchema schema = CreateMergeSchema();
+        Schema schema = CreateMergeSchema();
         DocumentNode doc = Parser.Parse("""
             query Q1 {
               ...F1
