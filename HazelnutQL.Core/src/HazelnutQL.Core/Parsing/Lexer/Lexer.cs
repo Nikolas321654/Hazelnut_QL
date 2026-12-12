@@ -22,7 +22,7 @@ public class Lexer(string? source)
         return tokens;
     }
 
-    private bool IsEnd => _position >= _source.Length;
+    private bool IsEnd => Peek() < 0;
 
     private char Read()
     {

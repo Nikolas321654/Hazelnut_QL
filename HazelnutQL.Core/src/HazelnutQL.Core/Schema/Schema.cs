@@ -1,7 +1,7 @@
 using HazelnutQL.Core.AST;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
-namespace HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.TypeSystem;
 
 public class Schema
 {
@@ -50,7 +50,7 @@ public class Schema
         return _types.GetValueOrDefault(name);
     }
 
-    public IGraphQLType? ResolveType(TypeNode typeNode, int maxDepth = 64)
+    public IGraphQLType? ResolveType(TypeNode typeNode, int maxDepth = Execution.ExecutionLimits.DefaultMaxTypeDepth)
     {
         ArgumentNullException.ThrowIfNull(typeNode);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDepth);
@@ -70,7 +70,7 @@ public class Schema
             ListTypeNode list => ResolveTypeCore(list.ElementType, depth + 1, maxDepth) is { } elem
                 ? new ListType(elem)
                 : null,
-            NonNullTypeNode nonNull => ResolveTypeCore(nonNull.InnerType, depth + 1, maxDepth) is { } inner
+            NonNullTypeNode nonNull => ResolveTypeCore(nonNull.InnerType, depth, maxDepth) is { } inner
                 && inner is not NonNullType
                 ? new NonNullType(inner)
                 : null,
@@ -117,6 +117,21 @@ public class Schema
                                 $"Argument '{argument.Name}' on field '{obj.Name}.{field.Name}' must have an input type, got '{argument.Type.Name}'.");
                         }
 
+                        if (argument.HasDefaultValue)
+                        {
+                            try
+                            {
+                                _ = Execution.ValueCoercer.CoerceRuntimeValue(argument.Type, argument.DefaultValue, argument.Name);
+                            }
+                            catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+                            {
+                                string detail = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+                                throw new InvalidOperationException(
+                                    $"Argument '{argument.Name}' on field '{obj.Name}.{field.Name}' has invalid default value for type '{argument.Type.Name}': {detail}",
+                                    ex);
+                            }
+                        }
+
                         Register(argument.Type, objectsToFreeze, unionsToFreeze);
                     }
                 }
@@ -142,7 +157,7 @@ public class Schema
     public static bool IsInputType(IGraphQLType type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        return Unwrap(type) is IInputType;
+        return Unwrap(type) is ScalarType;
     }
 
     public static bool IsOutputType(IGraphQLType type)
