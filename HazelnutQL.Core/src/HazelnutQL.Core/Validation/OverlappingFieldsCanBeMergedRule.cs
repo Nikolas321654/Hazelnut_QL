@@ -267,6 +267,11 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
 
             if (!SameArguments(entryA.Field.Arguments, entryB.Field.Arguments, state.Context))
             {
+                if (state.Context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
                 if (state.ReportedPairs.Add(state.CanonicalPair(entryA.Field, entryB.Field)))
                 {
                     state.Context.ReportError(
@@ -426,15 +431,18 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
             mapA[arg.Name] = arg.Value;
         }
 
+        HashSet<string> matchedB = new(argsB.Count, StringComparer.Ordinal);
         foreach (ArgumentNode argB in argsB)
         {
-            if (!mapA.TryGetValue(argB.Name, out ValueNode? valueA) || !AreValuesEqual(valueA, argB.Value, 0, context))
+            if (!mapA.TryGetValue(argB.Name, out ValueNode? valueA)
+                || !matchedB.Add(argB.Name)
+                || !AreValuesEqual(valueA, argB.Value, 0, context))
             {
                 return false;
             }
         }
 
-        return true;
+        return matchedB.Count == mapA.Count;
     }
 
     private static bool AreValuesEqual(ValueNode valueA, ValueNode valueB, int depth, ValidationContext context)
@@ -502,16 +510,18 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
                     fieldsA[field.Name] = field.Value;
                 }
 
+                HashSet<string> matchedFieldsB = new(oB.Fields.Count, StringComparer.Ordinal);
                 foreach (ObjectFieldNode fieldB in oB.Fields)
                 {
                     if (!fieldsA.TryGetValue(fieldB.Name, out ValueNode? fieldValueA)
+                        || !matchedFieldsB.Add(fieldB.Name)
                         || !AreValuesEqual(fieldValueA, fieldB.Value, depth + 1, context))
                     {
                         return false;
                     }
                 }
 
-                return true;
+                return matchedFieldsB.Count == fieldsA.Count;
 
             default:
                 return false;

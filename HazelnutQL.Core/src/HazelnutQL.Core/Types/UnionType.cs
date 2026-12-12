@@ -20,7 +20,7 @@ public class UnionType : IOutputType
 
     public Func<object, ObjectType?> ResolveType { get; }
 
-    public IReadOnlyList<ObjectType> PossibleTypes => _possibleTypes;
+    public IReadOnlyList<ObjectType> PossibleTypes => _possibleTypes.AsReadOnly();
 
     internal void Freeze() => _frozen = true;
 

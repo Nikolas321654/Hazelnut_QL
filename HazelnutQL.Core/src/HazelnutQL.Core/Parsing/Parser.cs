@@ -17,6 +17,7 @@ public class Parser
 
     public Parser(string source, int maxDepth = DefaultMaxDepth)
     {
+        ArgumentNullException.ThrowIfNull(source);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDepth);
         _lexer = new LexerScanner(source);
         _maxDepth = maxDepth;
@@ -329,10 +330,7 @@ public class Parser
                 return new VariableNode { Name = ExpectName(), Location = Span(start) };
 
             case TokenKind.Int:
-            {
-                Token token = Advance();
-                return new IntValueNode { Value = token.Value, Location = Span(start) };
-            }
+                return new IntValueNode { Value = Advance().Value, Location = Span(start) };
 
             case TokenKind.Float:
                 return new FloatValueNode { Value = Advance().Value, Location = Span(start) };

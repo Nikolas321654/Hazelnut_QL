@@ -296,7 +296,7 @@ public class ExecutionEngine
                 result,
                 path).ConfigureAwait(false);
 
-            if (completed.Value is null)
+            if (ValueCoercer.IsNull(completed.Value))
             {
                 if (!completed.Failed)
                 {

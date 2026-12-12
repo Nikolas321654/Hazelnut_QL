@@ -15,7 +15,7 @@ public class ObjectType : IOutputType
 
     public string Name { get; }
 
-    public IReadOnlyDictionary<string, FieldDefinition> Fields => _fields;
+    public IReadOnlyDictionary<string, FieldDefinition> Fields => _fields.AsReadOnly();
 
     internal void Freeze() => _frozen = true;
 

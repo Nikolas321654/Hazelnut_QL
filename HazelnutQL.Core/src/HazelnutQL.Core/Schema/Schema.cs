@@ -42,7 +42,7 @@ public class Schema
 
     public ObjectType? Mutation { get; }
 
-    public IReadOnlyDictionary<string, IGraphQLType> Types => _types;
+    public IReadOnlyDictionary<string, IGraphQLType> Types => _types.AsReadOnly();
 
     public IGraphQLType? GetType(string name)
     {

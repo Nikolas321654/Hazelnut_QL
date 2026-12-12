@@ -158,11 +158,19 @@ internal static class FieldCollector
                 continue;
             }
 
-            object? conditionValue = ValueCoercer.EvaluateAstValue(
-                ifArg.Value,
-                BuiltInDirectives.IfArgumentType,
-                variables,
-                $"@{directive.Name}({BuiltInDirectives.IfArgumentName}:)");
+            object? conditionValue;
+            try
+            {
+                conditionValue = ValueCoercer.EvaluateAstValue(
+                    ifArg.Value,
+                    BuiltInDirectives.IfArgumentType,
+                    variables,
+                    $"@{directive.Name}({BuiltInDirectives.IfArgumentName}:)");
+            }
+            catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+            {
+                throw new GraphQLRequestException(ExecutionErrorHelper.NormalizeErrorMessage(ex), ifArg.Value.Location, ex);
+            }
 
             bool flag = conditionValue is true;
             if (directive.Name == BuiltInDirectives.SkipName && flag)
