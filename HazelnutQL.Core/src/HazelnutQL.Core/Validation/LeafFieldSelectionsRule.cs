@@ -1,6 +1,6 @@
 using HazelnutQL.Core.AST;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 using HazelnutQL.Core.Validation.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
@@ -45,7 +45,7 @@ public class LeafFieldSelectionsRule : IValidationRule, IASTVisitor
 
         ValidateArguments(node, fieldDef, context);
 
-        IGraphQLType fieldNamed = Schema.Schema.Unwrap(fieldDef.Type);
+        IGraphQLType fieldNamed = Schema.Unwrap(fieldDef.Type);
         switch (fieldNamed)
         {
             case ScalarType when node.SelectionSet is not null:

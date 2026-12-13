@@ -1,10 +1,10 @@
 using FsCheck;
+using FsCheck.Fluent;
 using FsCheck.Xunit;
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
 namespace HazelnutQL.Core.Tests.Properties;
 
@@ -13,9 +13,9 @@ public class SchemaAndAstPropertyTests
     private static readonly string[] BuiltInScalarNames = ["Int", "Float", "String", "Boolean", "ID"];
 
     [Property(MaxTest = 80)]
-    public bool Schema_RandomTypeGraph_EnforcesClosureInputRulesBuiltInCollisionsAndFreezing(int seed)
+    public Property Schema_RandomTypeGraph_EnforcesClosureInputRulesBuiltInCollisionsAndFreezing(DoNotSize<int> seedWrapper)
     {
-        Random rng = new(seed);
+        Random rng = new(seedWrapper.Item);
         bool expectFailure = false;
         HashSet<string> reachableNames = new(StringComparer.Ordinal);
         foreach (string scalarName in BuiltInScalarNames)
@@ -127,22 +127,22 @@ public class SchemaAndAstPropertyTests
         {
             try
             {
-                _ = new GqlSchema(query);
-                return false;
+                _ = new Schema(query);
+                return false.ToProperty();
             }
             catch (InvalidOperationException)
             {
-                return true;
+                return true.ToProperty().Classify(true, "rejected-invalid-schema");
             }
         }
 
-        GqlSchema schema = new(query);
+        Schema schema = new(query);
 
         foreach (IGraphQLType expectedType in expectedReachableNamedTypes)
         {
             if (!ReferenceEquals(schema.GetType(expectedType.Name), expectedType))
             {
-                return false;
+                return false.ToProperty();
             }
         }
 
@@ -150,7 +150,7 @@ public class SchemaAndAstPropertyTests
         {
             if (!ReferenceEquals(schema.GetType(builtIn.Name), builtIn))
             {
-                return false;
+                return false.ToProperty();
             }
         }
 
@@ -159,7 +159,7 @@ public class SchemaAndAstPropertyTests
             try
             {
                 frozenObj.AddField(new FieldDefinition("lateField", ScalarTypes.String));
-                return false;
+                return false.ToProperty();
             }
             catch (InvalidOperationException)
             {
@@ -172,7 +172,7 @@ public class SchemaAndAstPropertyTests
             try
             {
                 frozenUnion.AddPossibleType(new ObjectType("LateMember"));
-                return false;
+                return false.ToProperty();
             }
             catch (InvalidOperationException)
             {
@@ -180,15 +180,15 @@ public class SchemaAndAstPropertyTests
             }
         }
 
-        return true;
+        return true.ToProperty().Classify(false, "rejected-invalid-schema");
     }
 
     [Property(MaxTest = 80)]
-    public bool Schema_ResolveType_MatchesAstTypeSyntaxAndExactDepthLimit(int seed)
+    public Property Schema_ResolveType_MatchesAstTypeSyntaxAndExactDepthLimit(DoNotSize<int> seedWrapper)
     {
-        Random rng = new(seed);
+        Random rng = new(seedWrapper.Item);
         ObjectType user = new ObjectType("User").AddField(new FieldDefinition("id", ScalarTypes.ID));
-        GqlSchema schema = new(new ObjectType("Query").AddField(new FieldDefinition("user", user)));
+        Schema schema = new(new ObjectType("Query").AddField(new FieldDefinition("user", user)));
 
         bool useKnownType = rng.Next(4) != 0;
         string baseName = useKnownType
@@ -202,12 +202,14 @@ public class SchemaAndAstPropertyTests
         string expectedPrinted = baseName;
         bool hasAdjacentNonNull = false;
 
+        int listCount = 0;
         for (int i = 0; i < wrapperCount; i++)
         {
             if (rng.Next(2) == 0)
             {
                 current = new ListTypeNode { ElementType = current };
                 expectedPrinted = $"[{expectedPrinted}]";
+                listCount++;
             }
             else
             {
@@ -221,19 +223,21 @@ public class SchemaAndAstPropertyTests
             }
         }
 
-        int totalDepth = wrapperCount + 1;
+        int totalDepth = listCount + 1;
         bool shouldResolve = useKnownType && !hasAdjacentNonNull && totalDepth <= maxDepth;
 
         IGraphQLType? resolved = schema.ResolveType(current, maxDepth);
         if (!shouldResolve)
         {
-            return resolved is null;
+            return (resolved is null).ToProperty().Classify(false, "resolved");
         }
 
-        return resolved is not null
+        bool ok = resolved is not null
             && resolved.Name == expectedPrinted
             && resolved.ToString() == expectedPrinted
-            && ReferenceEquals(GqlSchema.Unwrap(resolved), schema.GetType(baseName));
+            && ReferenceEquals(Schema.Unwrap(resolved), schema.GetType(baseName));
+
+        return ok.ToProperty().Classify(true, "resolved");
     }
 
     [Property(MaxTest = 100)]
@@ -269,8 +273,12 @@ public class SchemaAndAstPropertyTests
     }
 
     [Property(MaxTest = 80)]
-    public bool FieldNode_ResponseKey_EqualsAliasWhenNonNullOtherwiseName(NonEmptyString fieldName, string? alias)
+    public Property FieldNode_ResponseKey_EqualsAliasWhenNonNullOtherwiseName(
+        NonEmptyString fieldName,
+        NonEmptyString aliasGen,
+        bool useAlias)
     {
+        string? alias = useAlias ? aliasGen.Get : null;
         FieldNode node = new()
         {
             Name = fieldName.Get,
@@ -280,9 +288,13 @@ public class SchemaAndAstPropertyTests
         ISelectionNode selection = node;
         string expectedKey = alias ?? fieldName.Get;
 
-        return node.ResponseKey == expectedKey
+        bool ok = node.ResponseKey == expectedKey
             && ReferenceEquals(selection.Directives, node.Directives)
             && selection.Location == node.Location;
+
+        return ok.ToProperty()
+            .Classify(alias is null, "null-alias")
+            .Classify(alias is not null, "non-null-alias");
     }
 
     private static void RegisterReachableExpectation(

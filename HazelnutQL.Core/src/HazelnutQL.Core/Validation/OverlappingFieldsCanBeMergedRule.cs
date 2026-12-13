@@ -1,8 +1,8 @@
-using System.Runtime.CompilerServices;
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.Parsing.Lexer;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
 
@@ -10,39 +10,77 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
 {
     private readonly record struct FieldEntry(IGraphQLType? ParentType, FieldNode Field, FieldDefinition? FieldDef);
 
-    private sealed class NodePairComparer : IEqualityComparer<(FieldNode First, FieldNode Second)>
+    private sealed class SelectionSetCacheKeyComparer : IEqualityComparer<(SelectionSetNode Set, IGraphQLType? ParentType)>
     {
-        public static readonly NodePairComparer Instance = new();
+        public static readonly SelectionSetCacheKeyComparer Instance = new();
 
-        public bool Equals((FieldNode First, FieldNode Second) x, (FieldNode First, FieldNode Second) y)
-        {
-            return (ReferenceEquals(x.First, y.First) && ReferenceEquals(x.Second, y.Second))
-                || (ReferenceEquals(x.First, y.Second) && ReferenceEquals(x.Second, y.First));
-        }
+        public bool Equals((SelectionSetNode Set, IGraphQLType? ParentType) x, (SelectionSetNode Set, IGraphQLType? ParentType) y) =>
+            ReferenceEquals(x.Set, y.Set) && ReferenceEquals(x.ParentType, y.ParentType);
 
-        public int GetHashCode((FieldNode First, FieldNode Second) obj)
-        {
-            int h1 = RuntimeHelpers.GetHashCode(obj.First);
-            int h2 = RuntimeHelpers.GetHashCode(obj.Second);
-            return unchecked(h1 ^ h2);
-        }
+        public int GetHashCode((SelectionSetNode Set, IGraphQLType? ParentType) obj) =>
+            HashCode.Combine(
+                System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Set),
+                obj.ParentType is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.ParentType));
     }
 
-    private sealed class SelectionSetPairComparer : IEqualityComparer<(SelectionSetNode First, SelectionSetNode Second)>
+    private sealed class WorkState(ValidationContext context)
     {
-        public static readonly SelectionSetPairComparer Instance = new();
+        private readonly Dictionary<object, int> _nodeIds = new(ReferenceEqualityComparer.Instance);
+        private int _nextId;
 
-        public bool Equals((SelectionSetNode First, SelectionSetNode Second) x, (SelectionSetNode First, SelectionSetNode Second) y)
+        private bool _budgetExceeded;
+
+        public ValidationContext Context { get; } = context;
+
+        public int WorkCount { get; private set; }
+
+        public bool Aborted => _budgetExceeded || Context.ShouldAbortValidation;
+
+        public HashSet<(int First, int Second)> ReportedPairs { get; } = [];
+
+        // Value: true if already compared with areMutuallyExclusive == false; false if only compared with areMutuallyExclusive == true.
+        public Dictionary<(int First, int Second), bool> ComparedSubSets { get; } = [];
+
+        public HashSet<SelectionSetNode> ValidatedSets { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public Dictionary<(SelectionSetNode Set, IGraphQLType? ParentType), Dictionary<string, List<FieldEntry>>> FieldMapCache { get; } =
+            new(SelectionSetCacheKeyComparer.Instance);
+
+        public bool ConsumeWork(SourceLocation location)
         {
-            return (ReferenceEquals(x.First, y.First) && ReferenceEquals(x.Second, y.Second))
-                || (ReferenceEquals(x.First, y.Second) && ReferenceEquals(x.Second, y.First));
+            if (Aborted)
+            {
+                return false;
+            }
+
+            WorkCount++;
+            if (WorkCount > Context.Limits.MaxValidationWork)
+            {
+                _budgetExceeded = true;
+                Context.ReportError("Validation aborted: query exceeds maximum validation complexity budget.", location);
+                Context.AbortValidation();
+                return false;
+            }
+
+            return true;
         }
 
-        public int GetHashCode((SelectionSetNode First, SelectionSetNode Second) obj)
+        public (int First, int Second) CanonicalPair(object a, object b)
         {
-            int h1 = RuntimeHelpers.GetHashCode(obj.First);
-            int h2 = RuntimeHelpers.GetHashCode(obj.Second);
-            return unchecked(h1 ^ h2);
+            int idA = GetId(a);
+            int idB = GetId(b);
+            return idA <= idB ? (idA, idB) : (idB, idA);
+        }
+
+        private int GetId(object node)
+        {
+            if (!_nodeIds.TryGetValue(node, out int id))
+            {
+                id = _nextId++;
+                _nodeIds[node] = id;
+            }
+
+            return id;
         }
     }
 
@@ -50,90 +88,77 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        HashSet<(FieldNode, FieldNode)> reportedPairs = new(NodePairComparer.Instance);
-        HashSet<(SelectionSetNode, SelectionSetNode)> comparedSubSets = new(SelectionSetPairComparer.Instance);
-        HashSet<SelectionSetNode> validatedSets = new(ReferenceEqualityComparer.Instance);
+        WorkState state = new(context);
 
         foreach (IDefinitionNode definition in context.Document.Definitions)
         {
+            if (state.Aborted)
+            {
+                break;
+            }
+
             switch (definition)
             {
                 case OperationDefinitionNode op:
-                {
-                    ObjectType? rootType = op.Operation == OperationType.Query
-                        ? context.Schema.Query
-                        : context.Schema.Mutation;
-                    FindConflictsWithinSelectionSet(
-                        op.SelectionSet,
-                        rootType,
-                        context,
-                        reportedPairs,
-                        comparedSubSets,
-                        validatedSets,
-                        0);
-                    break;
-                }
+                    {
+                        ObjectType? rootType = op.Operation == OperationType.Query
+                            ? context.Schema.Query
+                            : context.Schema.Mutation;
+                        FindConflictsWithinSelectionSet(op.SelectionSet, rootType, state);
+                        break;
+                    }
 
                 case FragmentDefinitionNode frag:
-                {
-                    IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
-                    FindConflictsWithinSelectionSet(
-                        frag.SelectionSet,
-                        fragType,
-                        context,
-                        reportedPairs,
-                        comparedSubSets,
-                        validatedSets,
-                        0);
-                    break;
-                }
+                    {
+                        IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
+                        FindConflictsWithinSelectionSet(frag.SelectionSet, fragType, state);
+                        break;
+                    }
             }
         }
+
+        context.LastValidationWorkCount = state.WorkCount;
     }
 
     private static void FindConflictsWithinSelectionSet(
         SelectionSetNode selectionSet,
         IGraphQLType? parentType,
-        ValidationContext context,
-        HashSet<(FieldNode, FieldNode)> reportedPairs,
-        HashSet<(SelectionSetNode, SelectionSetNode)> comparedSubSets,
-        HashSet<SelectionSetNode> validatedSets,
-        int depth)
+        WorkState state)
     {
-        if (depth > context.MaxDepth || !validatedSets.Add(selectionSet))
+        if (state.Aborted || !state.ValidatedSets.Add(selectionSet))
         {
             return;
         }
 
-        Dictionary<string, List<FieldEntry>> fieldMap = CollectFieldsAndFragments(selectionSet, parentType, context);
+        Dictionary<string, List<FieldEntry>> fieldMap = CollectFieldsAndFragments(selectionSet, parentType, state);
+        if (state.Aborted)
+        {
+            return;
+        }
 
         foreach ((string responseKey, List<FieldEntry> entries) in fieldMap)
         {
             for (int i = 0; i < entries.Count; i++)
             {
+                if (state.Aborted)
+                {
+                    return;
+                }
+
                 FieldEntry entryA = entries[i];
                 if (entryA.Field.SelectionSet is not null)
                 {
-                    FindConflictsWithinSelectionSet(
-                        entryA.Field.SelectionSet,
-                        entryA.FieldDef?.Type,
-                        context,
-                        reportedPairs,
-                        comparedSubSets,
-                        validatedSets,
-                        depth + 1);
+                    FindConflictsWithinSelectionSet(entryA.Field.SelectionSet, entryA.FieldDef?.Type, state);
                 }
 
                 for (int j = i + 1; j < entries.Count; j++)
                 {
-                    FindConflictBetweenFields(
-                        responseKey,
-                        entryA,
-                        entries[j],
-                        context,
-                        reportedPairs,
-                        comparedSubSets,
-                        depth);
+                    if (state.Aborted)
+                    {
+                        return;
+                    }
+
+                    FindConflictBetweenFields(responseKey, entryA, entries[j], areMutuallyExclusive: false, state);
                 }
             }
         }
@@ -144,23 +169,34 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         IGraphQLType? parentTypeA,
         SelectionSetNode setB,
         IGraphQLType? parentTypeB,
-        ValidationContext context,
-        HashSet<(FieldNode, FieldNode)> reportedPairs,
-        HashSet<(SelectionSetNode, SelectionSetNode)> comparedSubSets,
-        int depth)
+        bool areMutuallyExclusive,
+        WorkState state)
     {
-        if (depth > context.MaxDepth || ReferenceEquals(setA, setB))
+        if (state.Aborted || ReferenceEquals(setA, setB))
         {
             return;
         }
 
-        if (!comparedSubSets.Add((setA, setB)))
+        (int, int) key = state.CanonicalPair(setA, setB);
+        if (state.ComparedSubSets.TryGetValue(key, out bool comparedNonExclusive)
+            && (comparedNonExclusive || areMutuallyExclusive))
         {
             return;
         }
 
-        Dictionary<string, List<FieldEntry>> mapA = CollectFieldsAndFragments(setA, parentTypeA, context);
-        Dictionary<string, List<FieldEntry>> mapB = CollectFieldsAndFragments(setB, parentTypeB, context);
+        state.ComparedSubSets[key] = !areMutuallyExclusive;
+
+        Dictionary<string, List<FieldEntry>> mapA = CollectFieldsAndFragments(setA, parentTypeA, state);
+        if (state.Aborted)
+        {
+            return;
+        }
+
+        Dictionary<string, List<FieldEntry>> mapB = CollectFieldsAndFragments(setB, parentTypeB, state);
+        if (state.Aborted)
+        {
+            return;
+        }
 
         foreach ((string responseKey, List<FieldEntry> entriesA) in mapA)
         {
@@ -173,14 +209,12 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
             {
                 foreach (FieldEntry b in entriesB)
                 {
-                    FindConflictBetweenFields(
-                        responseKey,
-                        a,
-                        b,
-                        context,
-                        reportedPairs,
-                        comparedSubSets,
-                        depth);
+                    if (state.Aborted)
+                    {
+                        return;
+                    }
+
+                    FindConflictBetweenFields(responseKey, a, b, areMutuallyExclusive, state);
                 }
             }
         }
@@ -190,25 +224,28 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         string responseKey,
         FieldEntry entryA,
         FieldEntry entryB,
-        ValidationContext context,
-        HashSet<(FieldNode, FieldNode)> reportedPairs,
-        HashSet<(SelectionSetNode, SelectionSetNode)> comparedSubSets,
-        int depth)
+        bool areMutuallyExclusive,
+        WorkState state)
     {
         if (ReferenceEquals(entryA.Field, entryB.Field))
         {
             return;
         }
 
-        bool parentsOverlap = ParentsCouldOverlap(entryA.ParentType, entryB.ParentType);
+        if (!state.ConsumeWork(entryB.Field.Location))
+        {
+            return;
+        }
+
+        bool mutuallyExclusive = areMutuallyExclusive || !TypeCompatibility.DoTypesOverlap(entryA.ParentType, entryB.ParentType);
 
         if (entryA.FieldDef is not null
             && entryB.FieldDef is not null
             && !HaveSameResponseShape(entryA.FieldDef.Type, entryB.FieldDef.Type))
         {
-            if (reportedPairs.Add((entryA.Field, entryB.Field)))
+            if (state.ReportedPairs.Add(state.CanonicalPair(entryA.Field, entryB.Field)))
             {
-                context.ReportError(
+                state.Context.ReportError(
                     $"Fields '{responseKey}' conflict because they return conflicting types '{entryA.FieldDef.Type.Name}' and '{entryB.FieldDef.Type.Name}'. Use different aliases on the fields to fetch both if this was intentional.",
                     entryB.Field.Location);
             }
@@ -216,13 +253,13 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
             return;
         }
 
-        if (parentsOverlap)
+        if (!mutuallyExclusive)
         {
             if (!string.Equals(entryA.Field.Name, entryB.Field.Name, StringComparison.Ordinal))
             {
-                if (reportedPairs.Add((entryA.Field, entryB.Field)))
+                if (state.ReportedPairs.Add(state.CanonicalPair(entryA.Field, entryB.Field)))
                 {
-                    context.ReportError(
+                    state.Context.ReportError(
                         $"Fields '{responseKey}' conflict because '{entryA.Field.Name}' and '{entryB.Field.Name}' are different fields. Use different aliases on the fields to fetch both if this was intentional.",
                         entryB.Field.Location);
                 }
@@ -230,11 +267,16 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
                 return;
             }
 
-            if (!SameArguments(entryA.Field.Arguments, entryB.Field.Arguments, context.MaxDepth))
+            if (!SameArguments(entryA.Field.Arguments, entryB.Field.Arguments, state))
             {
-                if (reportedPairs.Add((entryA.Field, entryB.Field)))
+                if (state.Aborted)
                 {
-                    context.ReportError(
+                    return;
+                }
+
+                if (state.ReportedPairs.Add(state.CanonicalPair(entryA.Field, entryB.Field)))
+                {
+                    state.Context.ReportError(
                         $"Fields '{responseKey}' conflict because they have differing arguments. Use different aliases on the fields to fetch both if this was intentional.",
                         entryB.Field.Location);
                 }
@@ -250,36 +292,39 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
                 entryA.FieldDef?.Type,
                 entryB.Field.SelectionSet,
                 entryB.FieldDef?.Type,
-                context,
-                reportedPairs,
-                comparedSubSets,
-                depth + 1);
+                mutuallyExclusive,
+                state);
         }
     }
 
     private static Dictionary<string, List<FieldEntry>> CollectFieldsAndFragments(
         SelectionSetNode rootSelectionSet,
         IGraphQLType? rootParentType,
-        ValidationContext context)
+        WorkState state)
     {
+        if (state.FieldMapCache.TryGetValue((rootSelectionSet, rootParentType), out Dictionary<string, List<FieldEntry>>? cached))
+        {
+            return cached;
+        }
+
         Dictionary<string, List<FieldEntry>> grouped = new(StringComparer.Ordinal);
         HashSet<string> visitedFragments = new(StringComparer.Ordinal);
-        Stack<(SelectionSetNode Set, IGraphQLType? ParentType, int Depth)> stack = new();
-        stack.Push((rootSelectionSet, rootParentType, 0));
+        Stack<(SelectionSetNode Set, IGraphQLType? ParentType)> stack = new();
+        stack.Push((rootSelectionSet, rootParentType));
 
         while (stack.Count > 0)
         {
-            (SelectionSetNode currentSet, IGraphQLType? parentType, int depth) = stack.Pop();
-            if (depth > context.MaxDepth)
-            {
-                continue;
-            }
-
+            (SelectionSetNode currentSet, IGraphQLType? parentType) = stack.Pop();
             IGraphQLType? parentNamed = ValidationContext.Unwrap(parentType);
             ObjectType? parentObj = parentNamed as ObjectType;
 
             foreach (ISelectionNode selection in currentSet.Selections)
             {
+                if (!state.ConsumeWork(selection.Location))
+                {
+                    return grouped;
+                }
+
                 switch (selection)
                 {
                     case FieldNode field:
@@ -300,9 +345,9 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
 
                     case InlineFragmentNode inline:
                         IGraphQLType? inlineType = inline.TypeCondition is not null
-                            ? context.Schema.GetType(inline.TypeCondition.Name)
+                            ? state.Context.Schema.GetType(inline.TypeCondition.Name)
                             : parentType;
-                        stack.Push((inline.SelectionSet, inlineType, depth + 1));
+                        stack.Push((inline.SelectionSet, inlineType));
                         break;
 
                     case FragmentSpreadNode spread:
@@ -311,10 +356,10 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
                             continue;
                         }
 
-                        if (context.Fragments.TryGetValue(spread.Name, out FragmentDefinitionNode? frag))
+                        if (state.Context.Fragments.TryGetValue(spread.Name, out FragmentDefinitionNode? frag))
                         {
-                            IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
-                            stack.Push((frag.SelectionSet, fragType, depth + 1));
+                            IGraphQLType? fragType = state.Context.Schema.GetType(frag.TypeCondition.Name);
+                            stack.Push((frag.SelectionSet, fragType));
                         }
 
                         break;
@@ -322,6 +367,7 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
             }
         }
 
+        state.FieldMapCache[(rootSelectionSet, rootParentType)] = grouped;
         return grouped;
     }
 
@@ -369,26 +415,7 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         return true;
     }
 
-    private static bool ParentsCouldOverlap(IGraphQLType? parentA, IGraphQLType? parentB)
-    {
-        IGraphQLType? namedA = ValidationContext.Unwrap(parentA);
-        IGraphQLType? namedB = ValidationContext.Unwrap(parentB);
-
-        if (namedA is null || namedB is null || ReferenceEquals(namedA, namedB))
-        {
-            return true;
-        }
-
-        return (namedA, namedB) switch
-        {
-            (UnionType union, ObjectType obj) => union.Contains(obj),
-            (ObjectType obj, UnionType union) => union.Contains(obj),
-            (UnionType u1, UnionType u2) => u1.PossibleTypes.Any(u2.Contains),
-            _ => false
-        };
-    }
-
-    private static bool SameArguments(IReadOnlyList<ArgumentNode> argsA, IReadOnlyList<ArgumentNode> argsB, int maxDepth)
+    private static bool SameArguments(IReadOnlyList<ArgumentNode> argsA, IReadOnlyList<ArgumentNode> argsB, WorkState state)
     {
         if (argsA.Count != argsB.Count)
         {
@@ -403,23 +430,43 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         Dictionary<string, ValueNode> mapA = new(argsA.Count, StringComparer.Ordinal);
         foreach (ArgumentNode arg in argsA)
         {
+            if (!state.ConsumeWork(arg.Location))
+            {
+                return false;
+            }
+
             mapA[arg.Name] = arg.Value;
         }
 
+        HashSet<string> matchedB = new(argsB.Count, StringComparer.Ordinal);
         foreach (ArgumentNode argB in argsB)
         {
-            if (!mapA.TryGetValue(argB.Name, out ValueNode? valueA) || !AreValuesEqual(valueA, argB.Value, 0, maxDepth))
+            if (!state.ConsumeWork(argB.Location))
+            {
+                return false;
+            }
+
+            if (!mapA.TryGetValue(argB.Name, out ValueNode? valueA)
+                || !matchedB.Add(argB.Name)
+                || !AreValuesEqual(valueA, argB.Value, 0, state))
             {
                 return false;
             }
         }
 
-        return true;
+        return matchedB.Count == mapA.Count;
     }
 
-    private static bool AreValuesEqual(ValueNode valueA, ValueNode valueB, int depth, int maxDepth)
+    private static bool AreValuesEqual(ValueNode valueA, ValueNode valueB, int depth, WorkState state)
     {
-        if (depth > maxDepth)
+        if (depth > state.Context.Limits.MaxValueDepth)
+        {
+            state.Context.ReportError($"Value exceeds maximum nesting depth of {state.Context.Limits.MaxValueDepth}.", valueA.Location);
+            state.Context.AbortValidation();
+            return false;
+        }
+
+        if (!state.ConsumeWork(valueA.Location))
         {
             return false;
         }
@@ -460,7 +507,7 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
 
                 for (int i = 0; i < lA.Values.Count; i++)
                 {
-                    if (!AreValuesEqual(lA.Values[i], lB.Values[i], depth + 1, maxDepth))
+                    if (!AreValuesEqual(lA.Values[i], lB.Values[i], depth + 1, state))
                     {
                         return false;
                     }
@@ -477,19 +524,31 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
                 Dictionary<string, ValueNode> fieldsA = new(oA.Fields.Count, StringComparer.Ordinal);
                 foreach (ObjectFieldNode field in oA.Fields)
                 {
+                    if (!state.ConsumeWork(field.Location))
+                    {
+                        return false;
+                    }
+
                     fieldsA[field.Name] = field.Value;
                 }
 
+                HashSet<string> matchedFieldsB = new(oB.Fields.Count, StringComparer.Ordinal);
                 foreach (ObjectFieldNode fieldB in oB.Fields)
                 {
+                    if (!state.ConsumeWork(fieldB.Location))
+                    {
+                        return false;
+                    }
+
                     if (!fieldsA.TryGetValue(fieldB.Name, out ValueNode? fieldValueA)
-                        || !AreValuesEqual(fieldValueA, fieldB.Value, depth + 1, maxDepth))
+                        || !matchedFieldsB.Add(fieldB.Name)
+                        || !AreValuesEqual(fieldValueA, fieldB.Value, depth + 1, state))
                     {
                         return false;
                     }
                 }
 
-                return true;
+                return matchedFieldsB.Count == fieldsA.Count;
 
             default:
                 return false;

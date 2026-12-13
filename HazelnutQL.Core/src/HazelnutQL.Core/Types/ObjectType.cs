@@ -1,6 +1,6 @@
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
-namespace HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.TypeSystem;
 
 public class ObjectType : IOutputType
 {
@@ -15,7 +15,7 @@ public class ObjectType : IOutputType
 
     public string Name { get; }
 
-    public IReadOnlyDictionary<string, FieldDefinition> Fields => _fields;
+    public IReadOnlyDictionary<string, FieldDefinition> Fields => _fields.AsReadOnly();
 
     internal void Freeze() => _frozen = true;
 

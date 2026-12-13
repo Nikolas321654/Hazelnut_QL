@@ -1,14 +1,12 @@
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
 
 public class VariablesRule : IValidationRule
 {
-    private static readonly NonNullType NonNullBoolean = new(ScalarTypes.Boolean);
-
     public void Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -17,13 +15,18 @@ public class VariablesRule : IValidationRule
 
         foreach (IDefinitionNode def in context.Document.Definitions)
         {
+            if (context.ShouldAbortValidation)
+            {
+                return;
+            }
+
             if (def is OperationDefinitionNode op)
             {
                 ValidateOperation(op, context, globallyVisitedFragments);
             }
         }
 
-        if (globallyVisitedFragments.Count < context.Fragments.Count)
+        if (!context.ShouldAbortValidation && globallyVisitedFragments.Count < context.Fragments.Count)
         {
             Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> emptyDeclared =
                 new(StringComparer.Ordinal);
@@ -31,12 +34,22 @@ public class VariablesRule : IValidationRule
 
             foreach (FragmentDefinitionNode frag in context.Fragments.Values)
             {
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
                 if (!globallyVisitedFragments.Add(frag.Name))
                 {
                     continue;
                 }
 
                 CheckDirectives(frag.Directives, emptyDeclared, unusedVars, context, 0);
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
                 IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
                 TraverseSelectionSet(
                     frag.SelectionSet,
@@ -44,8 +57,7 @@ public class VariablesRule : IValidationRule
                     emptyDeclared,
                     unusedVars,
                     globallyVisitedFragments,
-                    context,
-                    0);
+                    context);
             }
         }
     }
@@ -72,11 +84,30 @@ public class VariablesRule : IValidationRule
 
         foreach (VariableDefinitionNode varDef in op.VariableDefinitions)
         {
+            if (context.ShouldAbortValidation)
+            {
+                return;
+            }
+
             CheckDirectives(varDef.Directives, declared, usedVariables, context, 0);
         }
 
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
+
         CheckDirectives(op.Directives, declared, usedVariables, context, 0);
-        TraverseSelectionSet(op.SelectionSet, rootType, declared, usedVariables, visitedFragments, context, 0);
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
+
+        TraverseSelectionSet(op.SelectionSet, rootType, declared, usedVariables, visitedFragments, context);
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
 
         foreach (string fragName in visitedFragments)
         {
@@ -93,92 +124,87 @@ public class VariablesRule : IValidationRule
     }
 
     private static void TraverseSelectionSet(
-        SelectionSetNode selectionSet,
-        IGraphQLType? parentType,
+        SelectionSetNode rootSelectionSet,
+        IGraphQLType? rootParentType,
         Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> declared,
         HashSet<string> usedVariables,
         HashSet<string> visitedFragments,
-        ValidationContext context,
-        int depth)
+        ValidationContext context)
     {
-        if (depth > context.MaxDepth)
-        {
-            return;
-        }
+        Stack<(SelectionSetNode Set, IGraphQLType? ParentType)> stack = new();
+        stack.Push((rootSelectionSet, rootParentType));
 
-        IGraphQLType? parentNamed = ValidationContext.Unwrap(parentType);
-
-        foreach (ISelectionNode selection in selectionSet.Selections)
+        while (stack.Count > 0 && !context.ShouldAbortValidation)
         {
-            switch (selection)
+            (SelectionSetNode selectionSet, IGraphQLType? parentType) = stack.Pop();
+            IGraphQLType? parentNamed = ValidationContext.Unwrap(parentType);
+
+            foreach (ISelectionNode selection in selectionSet.Selections)
             {
-                case FieldNode field:
-                    CheckDirectives(field.Directives, declared, usedVariables, context, depth);
-                    FieldDefinition? fieldDef = null;
-                    if (parentNamed is ObjectType obj)
-                    {
-                        obj.Fields.TryGetValue(field.Name, out fieldDef);
-                    }
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
 
-                    foreach (ArgumentNode arg in field.Arguments)
-                    {
-                        IGraphQLType? expectedType = null;
-                        bool hasLocationDefault = false;
-                        if (fieldDef is not null && fieldDef.Arguments.TryGetValue(arg.Name, out ArgumentDefinition? argDef))
+                switch (selection)
+                {
+                    case FieldNode field:
+                        CheckDirectives(field.Directives, declared, usedVariables, context, 0);
+                        if (context.ShouldAbortValidation)
                         {
-                            expectedType = argDef.Type;
-                            hasLocationDefault = argDef.HasDefaultValue && argDef.DefaultValue is not null;
+                            return;
                         }
 
-                        CheckValueVariables(arg.Value, expectedType, hasLocationDefault, declared, usedVariables, context, 0);
-                    }
+                        FieldDefinition? fieldDef = null;
+                        if (parentNamed is ObjectType obj)
+                        {
+                            obj.Fields.TryGetValue(field.Name, out fieldDef);
+                        }
 
-                    if (field.SelectionSet is not null)
-                    {
-                        TraverseSelectionSet(
-                            field.SelectionSet,
-                            fieldDef?.Type,
-                            declared,
-                            usedVariables,
-                            visitedFragments,
-                            context,
-                            depth + 1);
-                    }
+                        foreach (ArgumentNode arg in field.Arguments)
+                        {
+                            if (context.ShouldAbortValidation)
+                            {
+                                return;
+                            }
 
-                    break;
+                            IGraphQLType? expectedType = null;
+                            bool hasLocationDefault = false;
+                            if (fieldDef is not null && fieldDef.Arguments.TryGetValue(arg.Name, out ArgumentDefinition? argDef))
+                            {
+                                expectedType = argDef.Type;
+                                hasLocationDefault = argDef.HasDefaultValue && argDef.DefaultValue is not null;
+                            }
 
-                case InlineFragmentNode inline:
-                    CheckDirectives(inline.Directives, declared, usedVariables, context, depth);
-                    IGraphQLType? inlineType = inline.TypeCondition is not null
-                        ? context.Schema.GetType(inline.TypeCondition.Name)
-                        : parentType;
-                    TraverseSelectionSet(
-                        inline.SelectionSet,
-                        inlineType,
-                        declared,
-                        usedVariables,
-                        visitedFragments,
-                        context,
-                        depth + 1);
-                    break;
+                            CheckValueVariables(arg.Value, expectedType, hasLocationDefault, declared, usedVariables, context, 0);
+                        }
 
-                case FragmentSpreadNode spread:
-                    CheckDirectives(spread.Directives, declared, usedVariables, context, depth);
-                    if (visitedFragments.Add(spread.Name) && context.Fragments.TryGetValue(spread.Name, out FragmentDefinitionNode? frag))
-                    {
-                        CheckDirectives(frag.Directives, declared, usedVariables, context, depth);
-                        IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
-                        TraverseSelectionSet(
-                            frag.SelectionSet,
-                            fragType,
-                            declared,
-                            usedVariables,
-                            visitedFragments,
-                            context,
-                            depth + 1);
-                    }
+                        if (field.SelectionSet is not null)
+                        {
+                            stack.Push((field.SelectionSet, fieldDef?.Type));
+                        }
 
-                    break;
+                        break;
+
+                    case InlineFragmentNode inline:
+                        CheckDirectives(inline.Directives, declared, usedVariables, context, 0);
+                        IGraphQLType? inlineType = inline.TypeCondition is not null
+                            ? context.Schema.GetType(inline.TypeCondition.Name)
+                            : parentType;
+                        stack.Push((inline.SelectionSet, inlineType));
+                        break;
+
+                    case FragmentSpreadNode spread:
+                        CheckDirectives(spread.Directives, declared, usedVariables, context, 0);
+                        if (visitedFragments.Add(spread.Name) && context.Fragments.TryGetValue(spread.Name, out FragmentDefinitionNode? frag))
+                        {
+                            CheckDirectives(frag.Directives, declared, usedVariables, context, 0);
+                            IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
+                            stack.Push((frag.SelectionSet, fragType));
+                        }
+
+                        break;
+                }
             }
         }
     }
@@ -194,9 +220,12 @@ public class VariablesRule : IValidationRule
         {
             foreach (ArgumentNode arg in directive.Arguments)
             {
-                IGraphQLType? expected = directive.Name is "skip" or "include" && arg.Name == "if"
-                    ? NonNullBoolean
-                    : null;
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
+                IGraphQLType? expected = BuiltInDirectives.GetArgumentType(directive.Name, arg.Name);
                 CheckValueVariables(arg.Value, expected, hasLocationDefault: false, declared, usedVariables, context, depth);
             }
         }
@@ -211,8 +240,15 @@ public class VariablesRule : IValidationRule
         ValidationContext context,
         int depth)
     {
-        if (depth > context.MaxDepth)
+        if (context.ShouldAbortValidation)
         {
+            return;
+        }
+
+        if (depth > context.Limits.MaxValueDepth)
+        {
+            context.ReportError($"Value exceeds maximum nesting depth of {context.Limits.MaxValueDepth}.", value.Location);
+            context.AbortValidation();
             return;
         }
 
@@ -246,6 +282,11 @@ public class VariablesRule : IValidationRule
 
                 foreach (ValueNode item in list.Values)
                 {
+                    if (context.ShouldAbortValidation)
+                    {
+                        return;
+                    }
+
                     CheckValueVariables(item, elemType, hasLocationDefault: false, declared, usedVariables, context, depth + 1);
                 }
 
@@ -254,6 +295,11 @@ public class VariablesRule : IValidationRule
             case ObjectValueNode obj:
                 foreach (ObjectFieldNode field in obj.Fields)
                 {
+                    if (context.ShouldAbortValidation)
+                    {
+                        return;
+                    }
+
                     CheckValueVariables(field.Value, null, hasLocationDefault: false, declared, usedVariables, context, depth + 1);
                 }
 

@@ -49,5 +49,6 @@ Thumbs.db
 # Local secrets/config overrides
 appsettings.Development.json
 secrets.json
-*.pngStrykerOutput/
+*.png
+StrykerOutput/
 TestResults/

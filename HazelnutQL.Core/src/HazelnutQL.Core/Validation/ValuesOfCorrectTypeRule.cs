@@ -1,14 +1,12 @@
 using HazelnutQL.Core.AST;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 using HazelnutQL.Core.Validation.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
 
 public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
 {
-    private static readonly NonNullType NonNullBoolean = new(ScalarTypes.Boolean);
-
     public void Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -26,7 +24,7 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
         }
 
         IGraphQLType? varType = context.ResolveTypeNode(node.Type);
-        if (varType is not null && Schema.Schema.IsInputType(varType))
+        if (varType is not null && Schema.IsInputType(varType))
         {
             ValidateValueLiteral(node.DefaultValue, varType, context, 0);
         }
@@ -46,6 +44,11 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
         HashSet<string> seen = new(StringComparer.Ordinal);
         foreach (ArgumentNode arg in node.Arguments)
         {
+            if (context.ShouldAbortValidation)
+            {
+                return;
+            }
+
             if (!seen.Add(arg.Name))
             {
                 continue;
@@ -63,16 +66,16 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(context);
 
-        if (node.Name is not ("skip" or "include"))
+        if (!BuiltInDirectives.IsBuiltIn(node.Name))
         {
             return;
         }
 
         foreach (ArgumentNode arg in node.Arguments)
         {
-            if (arg.Name == "if")
+            if (arg.Name == BuiltInDirectives.IfArgumentName)
             {
-                ValidateValueLiteral(arg.Value, NonNullBoolean, context, 0);
+                ValidateValueLiteral(arg.Value, BuiltInDirectives.IfArgumentType, context, 0);
                 break;
             }
         }
@@ -84,8 +87,15 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
         ValidationContext context,
         int depth)
     {
-        if (depth > context.MaxDepth)
+        if (context.ShouldAbortValidation)
         {
+            return;
+        }
+
+        if (depth > context.Limits.MaxValueDepth)
+        {
+            context.ReportError($"Value exceeds maximum nesting depth of {context.Limits.MaxValueDepth}.", valueNode.Location);
+            context.AbortValidation();
             return;
         }
 
@@ -117,6 +127,11 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
             {
                 foreach (ValueNode item in listNode.Values)
                 {
+                    if (context.ShouldAbortValidation)
+                    {
+                        return;
+                    }
+
                     ValidateValueLiteral(item, listType.ElementType, context, depth + 1);
                 }
             }
@@ -155,9 +170,9 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
             {
                 scalar.ParseLiteral(valueNode);
             }
-            catch (FormatException ex)
+            catch (Exception ex) when (!Execution.ExecutionErrorHelper.IsFatal(ex))
             {
-                context.ReportError(ex.Message, valueNode.Location);
+                context.ReportError(Execution.ExecutionErrorHelper.NormalizeErrorMessage(ex), valueNode.Location);
             }
         }
     }
