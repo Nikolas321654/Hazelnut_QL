@@ -42,8 +42,7 @@ public class VariablesRule : IValidationRule
                     emptyDeclared,
                     unusedVars,
                     globallyVisitedFragments,
-                    context,
-                    0);
+                    context);
             }
         }
     }
@@ -74,7 +73,7 @@ public class VariablesRule : IValidationRule
         }
 
         CheckDirectives(op.Directives, declared, usedVariables, context, 0);
-        TraverseSelectionSet(op.SelectionSet, rootType, declared, usedVariables, visitedFragments, context, 0);
+        TraverseSelectionSet(op.SelectionSet, rootType, declared, usedVariables, visitedFragments, context);
 
         foreach (string fragName in visitedFragments)
         {
@@ -96,8 +95,7 @@ public class VariablesRule : IValidationRule
         Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> declared,
         HashSet<string> usedVariables,
         HashSet<string> visitedFragments,
-        ValidationContext context,
-        int _)
+        ValidationContext context)
     {
         Stack<(SelectionSetNode Set, IGraphQLType? ParentType)> stack = new();
         stack.Push((rootSelectionSet, rootParentType));

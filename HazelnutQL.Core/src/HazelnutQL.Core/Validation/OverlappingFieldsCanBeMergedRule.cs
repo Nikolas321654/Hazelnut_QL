@@ -28,11 +28,13 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         private readonly Dictionary<object, int> _nodeIds = new(ReferenceEqualityComparer.Instance);
         private int _nextId;
 
+        private bool _budgetExceeded;
+
         public ValidationContext Context { get; } = context;
 
         public int WorkCount { get; private set; }
 
-        public bool Aborted { get; private set; }
+        public bool Aborted => _budgetExceeded || Context.ShouldAbortValidation;
 
         public HashSet<(int First, int Second)> ReportedPairs { get; } = [];
 
@@ -54,7 +56,7 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
             WorkCount++;
             if (WorkCount > Context.Limits.MaxValidationWork)
             {
-                Aborted = true;
+                _budgetExceeded = true;
                 Context.ReportError("Validation aborted: query exceeds maximum validation complexity budget.", location);
                 Context.AbortValidation();
                 return false;

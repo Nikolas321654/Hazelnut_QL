@@ -129,7 +129,7 @@ public class ValidationContext
             : DirectiveLocation.Mutation;
         WalkDirectives(op.Directives, opLocation, visitor);
 
-        WalkSelectionSet(op.SelectionSet, visitor, depth + 1);
+        WalkSelectionSet(op.SelectionSet, visitor, depth);
 
         visitor.LeaveOperation(op, this);
         _typeStack.RemoveAt(_typeStack.Count - 1);
@@ -148,7 +148,7 @@ public class ValidationContext
 
         WalkDirectives(frag.Directives, DirectiveLocation.FragmentDefinition, visitor);
 
-        WalkSelectionSet(frag.SelectionSet, visitor, depth + 1);
+        WalkSelectionSet(frag.SelectionSet, visitor, depth);
 
         visitor.LeaveFragmentDefinition(frag, this);
         _typeStack.RemoveAt(_typeStack.Count - 1);
@@ -166,14 +166,14 @@ public class ValidationContext
             switch (selection)
             {
                 case FieldNode field:
-                    WalkField(field, visitor, depth + 1);
+                    WalkField(field, visitor, depth);
                     break;
                 case FragmentSpreadNode spread:
                     visitor.EnterFragmentSpread(spread, this);
                     WalkDirectives(spread.Directives, DirectiveLocation.FragmentSpread, visitor);
                     break;
                 case InlineFragmentNode inline:
-                    WalkInlineFragment(inline, visitor, depth + 1);
+                    WalkInlineFragment(inline, visitor, depth);
                     break;
             }
         }

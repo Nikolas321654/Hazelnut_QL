@@ -119,7 +119,7 @@ public class GraphQLEngine
             }
         }
 
-        if (string.IsNullOrEmpty(operationName))
+        if (operationName is null)
         {
             if (operations.Count == 1)
             {
