@@ -282,7 +282,7 @@ public class MutantKillerTests
         ObjectType item = builder.Object("Item", t => t
             .Field("val", ScalarTypes.String.NonNull(), async _ =>
             {
-                await Task.Delay(1).ConfigureAwait(false);
+                await Task.Run(() => { }).ConfigureAwait(false);
                 return "ok";
             }));
         UnionType u = builder.Union("U", _ => item, item);

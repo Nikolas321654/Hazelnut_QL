@@ -253,6 +253,7 @@ public class ExecutionEngineTests
     public async Task ExecutionEngine_ScalarSerializationErrorsAndNullResultOnNonNull_AreHandledWithoutDuplicateErrors()
     {
         ScalarType nullOnSerialize = new("NullOut", v => v, _ => null);
+        ScalarType jsonNullOnSerialize = new("JsonNullOut", v => v, _ => ParseJson("null"));
         CustomOutputType unsupportedOutput = new("CustomOut");
 
         Schema schema = SchemaBuilder.Create()
@@ -260,6 +261,7 @@ public class ExecutionEngineTests
                 .Field("badNullableInt", ScalarTypes.Int, _ => "not-int")
                 .Field("badNonNullInt", ScalarTypes.Int.NonNull(), _ => "not-int")
                 .Field("nullOutNonNull", nullOnSerialize.NonNull(), _ => "x")
+                .Field("jsonNullOutNonNull", jsonNullOnSerialize.NonNull(), _ => "x")
                 .Field("unsupported", unsupportedOutput, _ => "x"))
             .Build();
 
@@ -277,6 +279,11 @@ public class ExecutionEngineTests
         Assert.Null(nullOutRes.Data);
         GraphQLError nullOutError = Assert.Single(nullOutRes.Errors);
         Assert.Contains("Cannot return null for non-nullable field 'nullOutNonNull'.", nullOutError.Message, StringComparison.Ordinal);
+
+        ExecutionResult jsonNullOutRes = await engine.ExecuteAsync(schema, "{ jsonNullOutNonNull }");
+        Assert.Null(jsonNullOutRes.Data);
+        GraphQLError jsonNullOutError = Assert.Single(jsonNullOutRes.Errors);
+        Assert.Contains("Cannot return null for non-nullable field 'jsonNullOutNonNull'.", jsonNullOutError.Message, StringComparison.Ordinal);
 
         DocumentNode unsupportedDoc = Parser.Parse("{ unsupported }");
         ExecutionResult unsupportedRes = await new ExecutionEngine().ExecuteAsync(

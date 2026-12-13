@@ -274,13 +274,20 @@ public class SchemaAndBuilderTests
 
         ObjectType query = new ObjectType("Query").AddField(new FieldDefinition("result", union));
         ObjectType mutation = new ObjectType("Mutation").AddField(new FieldDefinition("run", mutationObj));
-        _ = new Schema(query, mutation);
+        Schema built = new(query, mutation);
 
         Assert.Throws<InvalidOperationException>(() => query.AddField(new FieldDefinition("x", ScalarTypes.Int)));
         Assert.Throws<InvalidOperationException>(() => mutation.AddField(new FieldDefinition("x", ScalarTypes.Int)));
         Assert.Throws<InvalidOperationException>(() => member.AddField(new FieldDefinition("x", ScalarTypes.Int)));
         Assert.Throws<InvalidOperationException>(() => mutationObj.AddField(new FieldDefinition("x", ScalarTypes.Int)));
         Assert.Throws<InvalidOperationException>(() => union.AddPossibleType(unreachableObj));
+
+        IDictionary<string, FieldDefinition> fieldsView = Assert.IsAssignableFrom<IDictionary<string, FieldDefinition>>(query.Fields);
+        Assert.Throws<NotSupportedException>(() => fieldsView.Add("hacked", new FieldDefinition("hacked", ScalarTypes.String)));
+        IList<ObjectType> possibleTypesView = Assert.IsAssignableFrom<IList<ObjectType>>(union.PossibleTypes);
+        Assert.Throws<NotSupportedException>(() => possibleTypesView.Add(unreachableObj));
+        IDictionary<string, IGraphQLType> typesView = Assert.IsAssignableFrom<IDictionary<string, IGraphQLType>>(built.Types);
+        Assert.Throws<NotSupportedException>(() => typesView.Add("Hacked", ScalarTypes.String));
 
         unreachableObj.AddField(new FieldDefinition("added", ScalarTypes.String));
         unreachableUnion.AddPossibleType(member);

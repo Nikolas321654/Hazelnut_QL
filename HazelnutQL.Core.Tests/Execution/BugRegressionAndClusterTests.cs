@@ -173,6 +173,86 @@ public class BugRegressionAndClusterTests
     }
 
     [Fact]
+    public async Task FragmentReusedUnderHighSpreadThenHighPath_RejectsInValidationWithoutCallingResolvers()
+    {
+        int resolverCalls = 0;
+        ObjectType query = new("Query");
+        query.AddField(new FieldDefinition("d", ScalarTypes.String, _ => { resolverCalls++; return ValueTask.FromResult<object?>("leaf"); }));
+        query.AddField(new FieldDefinition("self", query, _ => { resolverCalls++; return ValueTask.FromResult<object?>(new object()); }));
+        Schema schema = new(query);
+
+        const string document = """
+            {
+              ...S1
+              ...P1
+            }
+            fragment S1 on Query { ...S2 }
+            fragment S2 on Query { ...S3 }
+            fragment S3 on Query { ...S4 }
+            fragment S4 on Query { ...S5 }
+            fragment S5 on Query { ...S6 }
+            fragment S6 on Query { ...S7 }
+            fragment S7 on Query { ...F }
+            fragment P1 on Query { self { self { ...P2 } } }
+            fragment P2 on Query { self { self { ...P3 } } }
+            fragment P3 on Query { self { self { ...F } } }
+            fragment F on Query {
+              self { self { self { d } } }
+            }
+            """;
+
+        GraphQLEngine engine = new(limits: new ExecutionLimits(maxExpandedDepth: 8));
+        ExecutionResult result = await engine.ExecuteAsync(schema, document);
+
+        Assert.Null(result.Data);
+        Assert.Equal(0, resolverCalls);
+        GraphQLError error = Assert.Single(result.Errors);
+        Assert.Equal("Query exceeds maximum expanded selection depth of 8.", error.Message);
+    }
+
+    [Fact]
+    public async Task DiamondFragmentDag_ValidWithinLimit_ValidatesInLinearTime()
+    {
+        ObjectType query = new("Query");
+        query.AddField(new FieldDefinition("ok", ScalarTypes.String, _ => ValueTask.FromResult<object?>("ok")));
+        query.AddField(new FieldDefinition("next", query, _ => ValueTask.FromResult<object?>(new Dictionary<string, object?> { ["ok"] = "ok" })));
+        Schema schema = new(query);
+
+        const int levels = 35;
+        StringBuilder document = new("{ ...F0 }\n");
+        for (int i = 0; i < levels; i++)
+        {
+            document.Append(CultureInfo.InvariantCulture, $"fragment F{i} on Query {{ ...F{i + 1} next {{ ...F{i + 1} }} }}\n");
+        }
+
+        document.Append(CultureInfo.InvariantCulture, $"fragment F{levels} on Query {{ ok }}\n");
+
+        ExecutionResult result = await new GraphQLEngine().ExecuteAsync(schema, document.ToString())
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(result.HasErrors);
+        Assert.NotNull(result.Data);
+        Assert.Equal("ok", result.Data["ok"]);
+    }
+
+    [Fact]
+    public async Task DirectiveWithExplicitNullVariable_ReportsErrorAtIfArgumentLocation()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q.Field("ok", ScalarTypes.String, _ => "ok"))
+            .Build();
+
+        ExecutionResult result = await new GraphQLEngine().ExecuteAsync(
+            schema,
+            "query($flag: Boolean = true) { ok @skip(if: $flag) }",
+            new Dictionary<string, object?> { ["flag"] = null });
+
+        ExecutionTestAssertions.AssertRequestError(
+            result,
+            new ExpectedError("Expected non-null value for '@skip(if:)' of type 'Boolean!'.", 1, 45));
+    }
+
+    [Fact]
     public async Task VariableUsedAtBottomOf128FragmentChain_IsTrackedAsUsed()
     {
         ObjectType query = new("Query");

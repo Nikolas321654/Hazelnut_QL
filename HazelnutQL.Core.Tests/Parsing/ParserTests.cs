@@ -44,6 +44,13 @@ public class ParserTests
     }
 
     [Fact]
+    public void Constructor_NullSource_ThrowsArgumentNullException()
+    {
+        Assert.Equal("source", Assert.Throws<ArgumentNullException>(() => new Parser(null!)).ParamName);
+        Assert.Equal("source", Assert.Throws<ArgumentNullException>(() => Parser.Parse(null!)).ParamName);
+    }
+
+    [Fact]
     public void Parse_ShorthandQuery_BuildsAnonymousQueryWithExactSpans()
     {
         const string source = "{ user(id: 1) { id name: fullName } }";

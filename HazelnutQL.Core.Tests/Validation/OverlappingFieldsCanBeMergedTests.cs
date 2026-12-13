@@ -292,7 +292,27 @@ public class OverlappingFieldsCanBeMergedTests
             """);
         ValidationContext shallowContext = new(schema, deepArgDoc, new ExecutionLimits(maxValueDepth: 2));
         new OverlappingFieldsCanBeMergedRule().Validate(shallowContext);
-        Assert.Contains(shallowContext.Errors, e => e.Message.Contains("Value exceeds maximum nesting depth of 2.", StringComparison.Ordinal));
+        GraphQLError depthErr = Assert.Single(shallowContext.Errors);
+        Assert.Equal("Value exceeds maximum nesting depth of 2.", depthErr.Message);
+    }
+
+    [Fact]
+    public void Validate_DuplicateKeysInArgumentsOrObjectsWithSameCount_StillDetectConflict()
+    {
+        Schema schema = CreateMergeSchema();
+        DocumentNode doc = Parser.Parse("""
+            {
+              dupArg: user(id: "1", flag: true) { id }
+              dupArg: user(id: "1", id: "1") { id }
+              dupObj: user(filter: { a: 1, b: 2 }) { id }
+              dupObj: user(filter: { a: 1, a: 1 }) { id }
+            }
+            """);
+
+        IReadOnlyList<GraphQLError> errors = new ValidationEngine([new OverlappingFieldsCanBeMergedRule()]).Validate(schema, doc);
+
+        Assert.Equal(2, errors.Count);
+        Assert.All(errors, e => Assert.Contains("differing arguments", e.Message, StringComparison.Ordinal));
     }
 
     [Fact]
