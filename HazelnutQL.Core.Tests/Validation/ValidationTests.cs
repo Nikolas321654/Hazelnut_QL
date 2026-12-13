@@ -270,14 +270,54 @@ public class ValidationTests
                 {
                     Location = loc,
                     Operation = OperationType.Query,
-                    SelectionSet = new SelectionSetNode { Selections = [new FieldNode { Name = "id" }] }
+                    SelectionSet = new SelectionSetNode
+                    {
+                        Selections =
+                        [
+                            new FieldNode
+                            {
+                                Name = "user",
+                                SelectionSet = new SelectionSetNode
+                                {
+                                    Selections =
+                                    [
+                                        new FieldNode
+                                        {
+                                            Name = "nested",
+                                            SelectionSet = new SelectionSetNode { Selections = [new FieldNode { Name = "id" }] }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
                 },
                 new FragmentDefinitionNode
                 {
                     Location = new SourceLocation(2, 1, 6, 12),
                     Name = "F",
                     TypeCondition = new NamedTypeNode { Name = "User" },
-                    SelectionSet = new SelectionSetNode { Selections = [new FieldNode { Name = "id" }] }
+                    SelectionSet = new SelectionSetNode
+                    {
+                        Selections =
+                        [
+                            new FieldNode
+                            {
+                                Name = "nested",
+                                SelectionSet = new SelectionSetNode
+                                {
+                                    Selections =
+                                    [
+                                        new FieldNode
+                                        {
+                                            Name = "deep",
+                                            SelectionSet = new SelectionSetNode { Selections = [new FieldNode { Name = "id" }] }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
                 }
             ]
         };
@@ -287,7 +327,7 @@ public class ValidationTests
 
         Assert.Contains(context.Errors, e => e.Message.Contains("Query exceeds maximum validation nesting depth of 1.", StringComparison.Ordinal));
 
-        DocumentNode nestedDoc = Parser.Parse("{ user(id: \"1\") { ... on User { id } } }");
+        DocumentNode nestedDoc = Parser.Parse("{ user(id: \"1\") { ... on User { ... on User { ... on User { id } } } } }");
         ValidationContext shallowContext = new(schema, nestedDoc, new ExecutionLimits(maxExpandedDepth: 2));
         shallowContext.Walk(new NoOpAstVisitor());
         Assert.Contains(shallowContext.Errors, e => e.Message.Contains("Query exceeds maximum validation nesting depth of 2.", StringComparison.Ordinal));

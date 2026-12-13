@@ -246,7 +246,7 @@ public class SpecAlgorithmAndSabotageTests
 
         ValidationContext fragCtx = new(
             schema,
-            Parser.Parse("{ ...F } fragment F on Query { a }"),
+            Parser.Parse("{ ...F } fragment F on Query { ... on Query { ... on Query { a } } }"),
             new ExecutionLimits(maxExpandedDepth: 1));
         fragCtx.Walk(new NoOpVisitor());
         Assert.Contains(fragCtx.Errors, e => e.Message == "Query exceeds maximum validation nesting depth of 1.");

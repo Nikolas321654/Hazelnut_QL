@@ -614,6 +614,115 @@ public class BugRegressionAndClusterTests
             """{"user":{"name":"Ann","missing":null,"tags":[{"label":"core"},{"label":"dev"}]}}""");
     }
 
+    [Fact]
+    public async Task ValidationContext_Walk_MatchesExpandedDepthUnits_AllowsValidDepthWithinCustomLimit()
+    {
+        ObjectType node = new("Node");
+        node.AddField(new FieldDefinition("value", ScalarTypes.String, _ => ValueTask.FromResult<object?>("ok")));
+        node.AddField(new FieldDefinition("next", node, _ => ValueTask.FromResult<object?>(new object())));
+        ObjectType query = new("Query");
+        query.AddField(new FieldDefinition("root", node, _ => ValueTask.FromResult<object?>(new object())));
+        Schema schema = new(query);
+
+        // 6 field nesting steps: root -> next(1) -> next(2) -> next(3) -> next(4) -> next(5) -> value (leaf, path depth = 6).
+        const string validDepthSix = "{ root { next { next { next { next { next { value } } } } } } }";
+        GraphQLEngine engine = new(limits: new ExecutionLimits(maxExpandedDepth: 6));
+
+        ExecutionResult okResult = await engine.ExecuteAsync(schema, validDepthSix);
+        ExecutionTestAssertions.AssertSuccess(okResult, """{"root":{"next":{"next":{"next":{"next":{"next":{"value":"ok"}}}}}}}""");
+
+        const string tooDeepSeven = "{ root { next { next { next { next { next { next { value } } } } } } } }";
+        ExecutionResult failResult = await engine.ExecuteAsync(schema, tooDeepSeven);
+        Assert.Null(failResult.Data);
+        GraphQLError err = Assert.Single(failResult.Errors);
+        Assert.Equal("Query exceeds maximum expanded selection depth of 6.", err.Message);
+    }
+
+    [Fact]
+    public void OverlappingFieldsCanBeMerged_MultipleDeepArgumentConflictsExceedingMaxValueDepth_AbortsWithSingleError()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q
+                .Field("a", ScalarTypes.String, arguments: [new ArgumentDefinition("x", ScalarTypes.String)])
+                .Field("b", ScalarTypes.String, arguments: [new ArgumentDefinition("x", ScalarTypes.String)]))
+            .Build();
+
+        DocumentNode doc = Parser.Parse("""
+            {
+              a(x: [[1]])
+              a(x: [[1]])
+              b(x: [[2]])
+              b(x: [[2]])
+            }
+            """);
+
+        ValidationContext context = new(schema, doc, new ExecutionLimits(maxValueDepth: 1));
+        new OverlappingFieldsCanBeMergedRule().Validate(context);
+
+        GraphQLError error = Assert.Single(context.Errors);
+        Assert.Equal("Value exceeds maximum nesting depth of 1.", error.Message);
+    }
+
+    [Fact]
+    public void ExpandedDepthValidator_UnusedFragmentInlineChainAndBacktracking_ReportsExactLocations()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q.Field("ok", ScalarTypes.String))
+            .Build();
+
+        // 1. Unused/standalone fragment exceeding limit.
+        DocumentNode unusedFragDoc = Parser.Parse("""
+            { ok }
+            fragment DeepUnused on Query {
+              ... on Query {
+                ... on Query {
+                  ... on Query { ok }
+                }
+              }
+            }
+            """);
+        IReadOnlyList<GraphQLError> unusedErrors = new ValidationEngine().Validate(
+            schema,
+            unusedFragDoc,
+            new ExecutionLimits(maxExpandedDepth: 2));
+        ValidationTestAssertions.AssertErrors(
+            unusedErrors,
+            ("Query exceeds maximum expanded selection depth of 2.", 5, 7));
+
+        // 2. Backtracking: first branch is within limit (depth 1), second branch exceeds limit (depth 3).
+        DocumentNode backtrackDoc = Parser.Parse("""
+            {
+              ... on Query { ok }
+              ... on Query {
+                ... on Query {
+                  ... on Query { ok }
+                }
+              }
+            }
+            """);
+        IReadOnlyList<GraphQLError> backtrackErrors = new ValidationEngine().Validate(
+            schema,
+            backtrackDoc,
+            new ExecutionLimits(maxExpandedDepth: 2));
+        ValidationTestAssertions.AssertErrors(
+            backtrackErrors,
+            ("Query exceeds maximum expanded selection depth of 2.", 5, 7));
+    }
+
+    [Fact]
+    public async Task GraphQLEngine_EmptyOperationName_ReportsUnknownOperationError()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q.Field("ping", ScalarTypes.String, _ => "pong"))
+            .Build();
+
+        ExecutionResult result = await new GraphQLEngine().ExecuteAsync(schema, "query Ping { ping }", operationName: "");
+
+        Assert.Null(result.Data);
+        GraphQLError error = Assert.Single(result.Errors);
+        Assert.Equal("Unknown operation named ''.", error.Message);
+    }
+
     private static IEnumerable<int> ListThatThrows(Func<Exception> exceptionFactory)
     {
         yield return 1;
