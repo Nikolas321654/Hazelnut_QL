@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using FsCheck;
+using FsCheck.Fluent;
 using FsCheck.Xunit;
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
@@ -31,10 +32,10 @@ public class ParserPropertyTests
         }
     }
 
-    [Property(MaxTest = 50)]
-    public bool Parse_GeneratedDocument_RoundTripsNormalizedAstAndMaintainsSpanInvariants(int seed)
+    [Property(MaxTest = 60)]
+    public bool Parse_GeneratedDocument_RoundTripsNormalizedAstAndMaintainsSpanInvariants(DoNotSize<int> seedWrapper)
     {
-        Random rng = new(seed);
+        Random rng = new(seedWrapper.Item);
         DocumentNode model = GenerateDocumentModel(rng);
 
         string compactSource = PrintDocument(model, rng, injectTrivia: false);
@@ -90,10 +91,11 @@ public class ParserPropertyTests
     }
 
     [Property(MaxTest = 60)]
-    public bool Parse_NestedValueContainingVariable_RejectedInConstPositionsAndAcceptedInNonConstPositions(int seed)
+    public Property Parse_NestedValueContainingVariable_RejectedInConstPositionsAndAcceptedInNonConstPositions(DoNotSize<int> seedWrapper)
     {
-        Random rng = new(seed);
-        string valueText = BuildNestedVariableExpression(rng, depth: rng.Next(0, 4));
+        Random rng = new(seedWrapper.Item);
+        int nestingDepth = rng.Next(0, 4);
+        string valueText = BuildNestedVariableExpression(rng, depth: nestingDepth);
 
         string defaultQuery = $"query Q($x: Input = {valueText}) {{ a }}";
         string varDirectiveQuery = $"query Q($x: Int @dir(arg: {valueText})) {{ a }}";
@@ -105,7 +107,9 @@ public class ParserPropertyTests
         DocumentNode validDoc = Parser.Parse(nonConstQuery);
         AstTestAssertions.AssertValidDocument(nonConstQuery, validDoc);
 
-        return defaultRejected && directiveRejected;
+        return (defaultRejected && directiveRejected)
+            .ToProperty()
+            .Classify(nestingDepth > 0, "nested-variable");
     }
 
     private static bool ThrowsVariableInConstError(string source)

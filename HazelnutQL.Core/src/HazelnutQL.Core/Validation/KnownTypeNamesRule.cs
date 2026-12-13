@@ -1,6 +1,6 @@
 using HazelnutQL.Core.AST;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 using HazelnutQL.Core.Validation.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
@@ -37,10 +37,10 @@ public class KnownTypeNamesRule : IValidationRule, IASTVisitor
         {
             context.ReportError($"Unknown type in variable '${node.Name}'.", node.Location);
         }
-        else if (!Schema.Schema.IsInputType(type))
+        else if (!Schema.IsInputType(type))
         {
             context.ReportError(
-                $"Variable '${node.Name}' cannot have non-input type '{Schema.Schema.Unwrap(type).Name}'.",
+                $"Variable '${node.Name}' cannot have non-input type '{Schema.Unwrap(type).Name}'.",
                 node.Location);
         }
 
@@ -116,7 +116,7 @@ public class KnownTypeNamesRule : IValidationRule, IASTVisitor
             return;
         }
 
-        if (parentNamed is not null && !IsTypeCompatible(parentNamed, conditionType))
+        if (parentNamed is not null && !TypeCompatibility.DoTypesOverlap(parentNamed, conditionType))
         {
             context.ReportError(
                 $"Fragment cannot be spread here as objects of type '{parentNamed.Name}' can never be of type '{conditionType.Name}'.",
@@ -151,7 +151,7 @@ public class KnownTypeNamesRule : IValidationRule, IASTVisitor
 
         if (parentNamed is not null
             && conditionType is ObjectType or UnionType
-            && !IsTypeCompatible(parentNamed, conditionType))
+            && !TypeCompatibility.DoTypesOverlap(parentNamed, conditionType))
         {
             context.ReportError(
                 $"Fragment '{node.Name}' cannot be spread here as objects of type '{parentNamed.Name}' can never be of type '{conditionType.Name}'.",
@@ -164,16 +164,13 @@ public class KnownTypeNamesRule : IValidationRule, IASTVisitor
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(context);
 
-        if (node.Name is not ("skip" or "include"))
+        if (!BuiltInDirectives.IsBuiltIn(node.Name))
         {
             context.ReportError($"Unknown directive '@{node.Name}'.", node.Location);
             return;
         }
 
-        if (context.CurrentDirectiveLocation is DirectiveLocation.Query
-            or DirectiveLocation.Mutation
-            or DirectiveLocation.FragmentDefinition
-            or DirectiveLocation.VariableDefinition)
+        if (!BuiltInDirectives.IsValidLocation(node.Name, context.CurrentDirectiveLocation))
         {
             context.ReportError(
                 $"Directive '@{node.Name}' may not be used on {context.CurrentDirectiveLocation}.",
@@ -190,7 +187,7 @@ public class KnownTypeNamesRule : IValidationRule, IASTVisitor
                 continue;
             }
 
-            if (arg.Name == "if")
+            if (arg.Name == BuiltInDirectives.IfArgumentName)
             {
                 hasIf = true;
             }
@@ -202,7 +199,7 @@ public class KnownTypeNamesRule : IValidationRule, IASTVisitor
 
         if (!hasIf)
         {
-            context.ReportError($"Directive '@{node.Name}' is missing required 'if' argument.", node.Location);
+            context.ReportError($"Directive '@{node.Name}' is missing required '{BuiltInDirectives.IfArgumentName}' argument.", node.Location);
         }
     }
 
@@ -216,28 +213,12 @@ public class KnownTypeNamesRule : IValidationRule, IASTVisitor
         HashSet<string> seen = new(StringComparer.Ordinal);
         foreach (DirectiveNode directive in directives)
         {
-            if (directive.Name is "skip" or "include" && !seen.Add(directive.Name))
+            if (BuiltInDirectives.IsBuiltIn(directive.Name) && !seen.Add(directive.Name))
             {
                 context.ReportError(
                     $"The directive '@{directive.Name}' can only be used once at this location.",
                     directive.Location);
             }
         }
-    }
-
-    private static bool IsTypeCompatible(IGraphQLType parentType, IGraphQLType conditionType)
-    {
-        if (ReferenceEquals(parentType, conditionType))
-        {
-            return true;
-        }
-
-        return (parentType, conditionType) switch
-        {
-            (UnionType union, ObjectType obj) => union.Contains(obj),
-            (ObjectType obj, UnionType union) => union.Contains(obj),
-            (UnionType u1, UnionType u2) => u1.PossibleTypes.Any(u2.Contains),
-            _ => false
-        };
     }
 }

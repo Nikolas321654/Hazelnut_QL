@@ -1,6 +1,5 @@
 using HazelnutQL.Core.Execution;
-using HazelnutQL.Core.Schema;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
+using HazelnutQL.Core.TypeSystem;
 
 namespace HazelnutQL.Core.Tests.Execution;
 
@@ -24,7 +23,7 @@ public class EndToEndTests
             new UserModel("2", "Bob", 25)
         ];
 
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("user", userType,
                 ctx => users.FirstOrDefault(u => u.Id == (string)ctx.Arguments["id"]!),
                 new ArgumentDefinition("id", ScalarTypes.ID.NonNull()))
@@ -88,7 +87,7 @@ public class EndToEndTests
             return value;
         }
 
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("a", ScalarTypes.Int, async _ => { aStarted.SetResult(); await allStarted; return 1; })
                 .Field("b", ScalarTypes.Int, async _ => { bStarted.SetResult(); await allStarted; return 2; })
@@ -120,31 +119,39 @@ public class EndToEndTests
     [Fact]
     public async Task VariablesAndCoercion_AppliesDefaultsAndRejectsMissingRequired()
     {
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("search", ScalarTypes.String,
                     ctx => $"{ctx.Arguments["filter"]}:{ctx.Arguments["limit"]}",
                     new ArgumentDefinition("filter", ScalarTypes.String.NonNull()),
-                    new ArgumentDefinition("limit", ScalarTypes.Int, 10)))
+                    new ArgumentDefinition("limit", ScalarTypes.Int, 5)))
             .Build();
 
         GraphQLEngine engine = new();
 
         ExecutionResult ok = await engine.ExecuteAsync(
             schema,
-            "query($filter: String!, $limit: Int = 10) { search(filter: $filter, limit: $limit) }",
+            "query($filter: String!, $limit: Int = 20) { search(filter: $filter, limit: $limit) }",
             new Dictionary<string, object?> { ["filter"] = "books" });
+        ExecutionTestAssertions.AssertSuccess(ok, """{"search":"books:20"}""");
 
-        Assert.False(ok.HasErrors);
-        Assert.Equal("books:10", ok.Data!["search"]);
+        ExecutionResult coercedInt = await engine.ExecuteAsync(
+            schema,
+            "query($filter: String!, $limit: Int = 20) { search(filter: $filter, limit: $limit) }",
+            new Dictionary<string, object?>
+            {
+                ["filter"] = "books",
+                ["limit"] = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>("7")
+            });
+        ExecutionTestAssertions.AssertSuccess(coercedInt, """{"search":"books:7"}""");
 
         ExecutionResult missing = await engine.ExecuteAsync(
             schema,
             "query($filter: String!) { search(filter: $filter) }",
             new Dictionary<string, object?>());
-
-        Assert.True(missing.HasErrors);
-        Assert.Null(missing.Data);
+        ExecutionTestAssertions.AssertRequestError(
+            missing,
+            new ExpectedError("Variable '$filter' of required type 'String!' was not provided.", 1, 7));
     }
 
     [Fact]
@@ -156,7 +163,7 @@ public class EndToEndTests
             .Field("name", ScalarTypes.String.NonNull(), ctx => ((UserModel)ctx.Source!).Name)
             .Field("age", ScalarTypes.Int, ctx => ((UserModel)ctx.Source!).Age));
 
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("user", userType, _ => new UserModel("1", "Alice", 30)))
             .Build();
 
@@ -206,7 +213,7 @@ public class EndToEndTests
             userType,
             articleType);
 
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("search", searchUnion.ListOf(), _ => new object[]
             {
                 new UserModel("1", "Alice", 30),
@@ -246,25 +253,26 @@ public class EndToEndTests
     {
         bool secretResolverCalled = false;
         bool skippedResolverCalled = false;
+        bool bothResolverCalled = false;
 
-        GqlSchema schema = SchemaBuilder.Create()
+        Schema schema = SchemaBuilder.Create()
             .Query("Query", q => q
                 .Field("public", ScalarTypes.String, _ => "ok")
                 .Field("secret", ScalarTypes.String, _ => { secretResolverCalled = true; return "hidden"; })
-                .Field("skipped", ScalarTypes.String, _ => { skippedResolverCalled = true; return "nope"; }))
+                .Field("skipped", ScalarTypes.String, _ => { skippedResolverCalled = true; return "nope"; })
+                .Field("both", ScalarTypes.String, _ => { bothResolverCalled = true; return "both"; }))
             .Build();
 
         GraphQLEngine engine = new();
         ExecutionResult result = await engine.ExecuteAsync(
             schema,
-            "query($inc: Boolean!, $skp: Boolean!) { public secret @include(if: $inc) skipped @skip(if: $skp) }",
+            "query($inc: Boolean!, $skp: Boolean!) { public secret @include(if: $inc) skipped @skip(if: $skp) both @skip(if: $skp) @include(if: true) }",
             new Dictionary<string, object?> { ["inc"] = false, ["skp"] = true });
 
-        Assert.False(result.HasErrors);
-        Assert.Single(result.Data!);
-        Assert.Equal("ok", result.Data!["public"]);
+        ExecutionTestAssertions.AssertSuccess(result, """{"public":"ok"}""");
         Assert.False(secretResolverCalled);
         Assert.False(skippedResolverCalled);
+        Assert.False(bothResolverCalled);
     }
 
     [Fact]
@@ -280,7 +288,7 @@ public class EndToEndTests
             .Field("nullableProfile", profileType, _ => new object())
             .Field("requiredProfile", profileType.NonNull(), _ => new object()));
 
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("nullableUser", userType, _ => new object())
             .Field("requiredUser", userType.NonNull(), _ => new object()))
             .Build();
@@ -288,16 +296,16 @@ public class EndToEndTests
         GraphQLEngine engine = new();
 
         ExecutionResult res1 = await engine.ExecuteAsync(schema, "{ nullableUser { id nullableProfile { bio } } }");
-        Assert.True(res1.HasErrors);
-        Assert.NotNull(res1.Data);
-        IReadOnlyDictionary<string, object?> userObj = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(res1.Data["nullableUser"]);
-        Assert.Equal("1", userObj["id"]);
-        Assert.Null(userObj["nullableProfile"]);
+        ExecutionTestAssertions.AssertResult(
+            res1,
+            """{"nullableUser":{"id":"1","nullableProfile":null}}""",
+            new ExpectedError("Cannot return null for non-nullable field 'bio'.", 1, 39, ["nullableUser", "nullableProfile", "bio"]));
 
         ExecutionResult res2 = await engine.ExecuteAsync(schema, "{ requiredUser { requiredProfile { throws } } }");
-        Assert.True(res2.HasErrors);
-        Assert.Contains(res2.Errors, e => e.Message.Contains("Boom", StringComparison.Ordinal));
-        Assert.Null(res2.Data);
+        ExecutionTestAssertions.AssertResult(
+            res2,
+            null,
+            new ExpectedError("Boom", 1, 36, ["requiredUser", "requiredProfile", "throws"]));
     }
 
     [Fact]
@@ -308,7 +316,7 @@ public class EndToEndTests
         ObjectType userType = builder.Object("User", u => u
             .Field("name", ScalarTypes.String, _ => { resolverCalled = true; return "Alice"; }));
 
-        GqlSchema schema = builder.Query("Query", q => q
+        Schema schema = builder.Query("Query", q => q
             .Field("user", userType, _ => { resolverCalled = true; return new object(); }))
             .Build();
 
@@ -325,8 +333,10 @@ public class EndToEndTests
             fragment B on User { ...A }
             """);
 
-        Assert.True(res.HasErrors);
-        Assert.Null(res.Data);
+        ExecutionTestAssertions.AssertRequestError(
+            res,
+            new ExpectedError("Cannot spread fragment 'A' within itself (fragment cycle detected).", 8, 22),
+            new ExpectedError("Cannot query field 'nonExistent' on type 'User'.", 4, 5));
         Assert.False(resolverCalled);
     }
 }

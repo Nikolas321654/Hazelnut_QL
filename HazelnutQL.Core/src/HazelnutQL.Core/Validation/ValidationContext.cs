@@ -2,8 +2,8 @@ using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing.Lexer;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 using HazelnutQL.Core.Validation.Interfaces;
 
 namespace HazelnutQL.Core.Validation;
@@ -21,22 +21,18 @@ public enum DirectiveLocation
 
 public class ValidationContext
 {
-    private const int DefaultMaxDepth = 256;
-
     private readonly List<GraphQLError> _errors = [];
     private readonly List<IGraphQLType?> _typeStack = [];
     private readonly List<FieldDefinition?> _fieldStack = [];
     private readonly HashSet<SourceLocation> _reportedDepthLocations = [];
-    private readonly int _maxDepth;
 
-    public ValidationContext(Schema.Schema schema, DocumentNode document, int maxDepth = DefaultMaxDepth)
+    public ValidationContext(Schema schema, DocumentNode document, ExecutionLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(document);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDepth);
         Schema = schema;
         Document = document;
-        _maxDepth = maxDepth;
+        Limits = limits ?? ExecutionLimits.Default;
 
         Dictionary<string, FragmentDefinitionNode> fragments = new(StringComparer.Ordinal);
 
@@ -54,11 +50,17 @@ public class ValidationContext
         Fragments = fragments;
     }
 
-    public Schema.Schema Schema { get; }
+    public Schema Schema { get; }
 
     public DocumentNode Document { get; }
 
-    public int MaxDepth => _maxDepth;
+    public ExecutionLimits Limits { get; }
+
+    internal int MaxDepth => Limits.MaxExpandedDepth;
+
+    internal bool ShouldAbortValidation { get; private set; }
+
+    internal int LastValidationWorkCount { get; set; }
 
     public IReadOnlyDictionary<string, FragmentDefinitionNode> Fragments { get; }
 
@@ -78,12 +80,14 @@ public class ValidationContext
     }
 
     public static IGraphQLType? Unwrap(IGraphQLType? type) =>
-        type is null ? null : HazelnutQL.Core.Schema.Schema.Unwrap(type);
+        type is null ? null : Schema.Unwrap(type);
+
+    internal void AbortValidation() => ShouldAbortValidation = true;
 
     public IGraphQLType? ResolveTypeNode(TypeNode typeNode)
     {
         ArgumentNullException.ThrowIfNull(typeNode);
-        return Schema.ResolveType(typeNode, _maxDepth);
+        return Schema.ResolveType(typeNode, Limits.MaxTypeDepth);
     }
 
     public void Walk(IASTVisitor visitor)
@@ -91,21 +95,26 @@ public class ValidationContext
         ArgumentNullException.ThrowIfNull(visitor);
         foreach (IDefinitionNode definition in Document.Definitions)
         {
+            if (ShouldAbortValidation)
+            {
+                break;
+            }
+
             switch (definition)
             {
                 case OperationDefinitionNode op:
-                    WalkOperation(op, visitor, 0);
+                    WalkOperation(op, visitor, pathDepth: 0, spreadDepth: 0);
                     break;
                 case FragmentDefinitionNode frag:
-                    WalkFragmentDefinition(frag, visitor, 0);
+                    WalkFragmentDefinition(frag, visitor, pathDepth: 0, spreadDepth: 0);
                     break;
             }
         }
     }
 
-    private void WalkOperation(OperationDefinitionNode op, IASTVisitor visitor, int depth)
+    private void WalkOperation(OperationDefinitionNode op, IASTVisitor visitor, int pathDepth, int spreadDepth)
     {
-        if (!CheckDepth(depth, op.Location))
+        if (ShouldAbortValidation || !CheckDepth(pathDepth + spreadDepth, op.Location))
         {
             return;
         }
@@ -116,24 +125,38 @@ public class ValidationContext
 
         foreach (VariableDefinitionNode varDef in op.VariableDefinitions)
         {
+            if (ShouldAbortValidation)
+            {
+                break;
+            }
+
             visitor.EnterVariableDefinition(varDef, this);
-            WalkDirectives(varDef.Directives, DirectiveLocation.VariableDefinition, visitor);
+            if (!ShouldAbortValidation)
+            {
+                WalkDirectives(varDef.Directives, DirectiveLocation.VariableDefinition, visitor);
+            }
         }
 
-        DirectiveLocation opLocation = op.Operation == OperationType.Query
-            ? DirectiveLocation.Query
-            : DirectiveLocation.Mutation;
-        WalkDirectives(op.Directives, opLocation, visitor);
+        if (!ShouldAbortValidation)
+        {
+            DirectiveLocation opLocation = op.Operation == OperationType.Query
+                ? DirectiveLocation.Query
+                : DirectiveLocation.Mutation;
+            WalkDirectives(op.Directives, opLocation, visitor);
+        }
 
-        WalkSelectionSet(op.SelectionSet, visitor, depth + 1);
+        if (!ShouldAbortValidation)
+        {
+            WalkSelectionSet(op.SelectionSet, visitor, pathDepth, spreadDepth);
+        }
 
         visitor.LeaveOperation(op, this);
         _typeStack.RemoveAt(_typeStack.Count - 1);
     }
 
-    private void WalkFragmentDefinition(FragmentDefinitionNode frag, IASTVisitor visitor, int depth)
+    private void WalkFragmentDefinition(FragmentDefinitionNode frag, IASTVisitor visitor, int pathDepth, int spreadDepth)
     {
-        if (!CheckDepth(depth, frag.Location))
+        if (ShouldAbortValidation || !CheckDepth(pathDepth + spreadDepth, frag.Location))
         {
             return;
         }
@@ -142,42 +165,57 @@ public class ValidationContext
         _typeStack.Add(fragType);
         visitor.EnterFragmentDefinition(frag, this);
 
-        WalkDirectives(frag.Directives, DirectiveLocation.FragmentDefinition, visitor);
+        if (!ShouldAbortValidation)
+        {
+            WalkDirectives(frag.Directives, DirectiveLocation.FragmentDefinition, visitor);
+        }
 
-        WalkSelectionSet(frag.SelectionSet, visitor, depth + 1);
+        if (!ShouldAbortValidation)
+        {
+            WalkSelectionSet(frag.SelectionSet, visitor, pathDepth, spreadDepth);
+        }
 
         visitor.LeaveFragmentDefinition(frag, this);
         _typeStack.RemoveAt(_typeStack.Count - 1);
     }
 
-    private void WalkSelectionSet(SelectionSetNode selectionSet, IASTVisitor visitor, int depth)
+    private void WalkSelectionSet(SelectionSetNode selectionSet, IASTVisitor visitor, int pathDepth, int spreadDepth)
     {
-        if (!CheckDepth(depth, selectionSet.Location))
+        if (ShouldAbortValidation || !CheckDepth(pathDepth + spreadDepth, selectionSet.Location))
         {
             return;
         }
 
         foreach (ISelectionNode selection in selectionSet.Selections)
         {
+            if (ShouldAbortValidation)
+            {
+                return;
+            }
+
             switch (selection)
             {
                 case FieldNode field:
-                    WalkField(field, visitor, depth + 1);
+                    WalkField(field, visitor, pathDepth, spreadDepth);
                     break;
                 case FragmentSpreadNode spread:
                     visitor.EnterFragmentSpread(spread, this);
-                    WalkDirectives(spread.Directives, DirectiveLocation.FragmentSpread, visitor);
+                    if (!ShouldAbortValidation)
+                    {
+                        WalkDirectives(spread.Directives, DirectiveLocation.FragmentSpread, visitor);
+                    }
+
                     break;
                 case InlineFragmentNode inline:
-                    WalkInlineFragment(inline, visitor, depth + 1);
+                    WalkInlineFragment(inline, visitor, pathDepth, spreadDepth);
                     break;
             }
         }
     }
 
-    private void WalkField(FieldNode field, IASTVisitor visitor, int depth)
+    private void WalkField(FieldNode field, IASTVisitor visitor, int pathDepth, int spreadDepth)
     {
-        if (!CheckDepth(depth, field.Location))
+        if (ShouldAbortValidation || !CheckDepth(pathDepth + spreadDepth, field.Location))
         {
             return;
         }
@@ -195,16 +233,27 @@ public class ValidationContext
 
         visitor.EnterField(field, this);
 
-        foreach (ArgumentNode arg in field.Arguments)
+        if (!ShouldAbortValidation)
         {
-            visitor.EnterArgument(arg, this);
+            foreach (ArgumentNode arg in field.Arguments)
+            {
+                if (ShouldAbortValidation)
+                {
+                    break;
+                }
+
+                visitor.EnterArgument(arg, this);
+            }
         }
 
-        WalkDirectives(field.Directives, DirectiveLocation.Field, visitor);
-
-        if (field.SelectionSet is not null)
+        if (!ShouldAbortValidation)
         {
-            WalkSelectionSet(field.SelectionSet, visitor, depth + 1);
+            WalkDirectives(field.Directives, DirectiveLocation.Field, visitor);
+        }
+
+        if (!ShouldAbortValidation && field.SelectionSet is not null)
+        {
+            WalkSelectionSet(field.SelectionSet, visitor, pathDepth + 1, spreadDepth: 0);
         }
 
         visitor.LeaveField(field, this);
@@ -212,9 +261,9 @@ public class ValidationContext
         _fieldStack.RemoveAt(_fieldStack.Count - 1);
     }
 
-    private void WalkInlineFragment(InlineFragmentNode inline, IASTVisitor visitor, int depth)
+    private void WalkInlineFragment(InlineFragmentNode inline, IASTVisitor visitor, int pathDepth, int spreadDepth)
     {
-        if (!CheckDepth(depth, inline.Location))
+        if (ShouldAbortValidation || !CheckDepth(pathDepth + spreadDepth, inline.Location))
         {
             return;
         }
@@ -226,9 +275,15 @@ public class ValidationContext
         _typeStack.Add(nextType);
         visitor.EnterInlineFragment(inline, this);
 
-        WalkDirectives(inline.Directives, DirectiveLocation.InlineFragment, visitor);
+        if (!ShouldAbortValidation)
+        {
+            WalkDirectives(inline.Directives, DirectiveLocation.InlineFragment, visitor);
+        }
 
-        WalkSelectionSet(inline.SelectionSet, visitor, depth + 1);
+        if (!ShouldAbortValidation)
+        {
+            WalkSelectionSet(inline.SelectionSet, visitor, pathDepth, spreadDepth + 1);
+        }
 
         visitor.LeaveInlineFragment(inline, this);
         _typeStack.RemoveAt(_typeStack.Count - 1);
@@ -270,16 +325,17 @@ public class ValidationContext
 
     private bool CheckDepth(int depth, SourceLocation location)
     {
-        if (depth <= _maxDepth)
+        if (depth <= Limits.MaxExpandedDepth)
         {
             return true;
         }
 
         if (_reportedDepthLocations.Add(location))
         {
-            ReportError($"Query exceeds maximum validation nesting depth of {_maxDepth}.", location);
+            ReportError($"Query exceeds maximum validation nesting depth of {Limits.MaxExpandedDepth}.", location);
         }
 
+        AbortValidation();
         return false;
     }
 }

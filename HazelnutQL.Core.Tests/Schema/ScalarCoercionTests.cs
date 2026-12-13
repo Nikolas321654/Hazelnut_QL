@@ -1,8 +1,8 @@
 using System.Text.Json;
 using HazelnutQL.Core.AST;
-using HazelnutQL.Core.Schema;
+using HazelnutQL.Core.TypeSystem;
 
-namespace HazelnutQL.Core.Tests.Schema;
+namespace HazelnutQL.Core.Tests.TypeSystem;
 
 public class ScalarCoercionTests
 {

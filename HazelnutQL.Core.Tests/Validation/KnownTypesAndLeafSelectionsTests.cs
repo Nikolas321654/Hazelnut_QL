@@ -1,15 +1,14 @@
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.Schema;
+using HazelnutQL.Core.TypeSystem;
 using HazelnutQL.Core.Validation;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
 
 namespace HazelnutQL.Core.Tests.Validation;
 
 public class KnownTypesAndLeafSelectionsTests
 {
-    private static GqlSchema CreateRichSchema(bool includeMutation = false)
+    private static Schema CreateRichSchema(bool includeMutation = false)
     {
         SchemaBuilder builder = SchemaBuilder.Create();
 
@@ -48,7 +47,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void KnownTypeNamesRule_NullArguments_ThrowArgumentNullException()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         DocumentNode doc = Parser.Parse("{ comment { id } }");
         ValidationContext context = new(schema, doc);
         KnownTypeNamesRule rule = new();
@@ -100,7 +99,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void KnownTypeNamesRule_VariableWithUnknownOrNonInputType_ReportsErrors()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         DocumentNode doc = Parser.Parse("""
             query($unknown: [Ghost!], $obj: User, $union: SearchResult) {
               comment { id }
@@ -117,7 +116,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void KnownTypeNamesRule_FragmentDefinitionWithUnknownOrScalarType_ReportsErrors()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         DocumentNode doc = Parser.Parse("""
             { comment { id } }
             fragment UnknownFrag on Ghost { id }
@@ -135,7 +134,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void KnownTypeNamesRule_InlineFragmentErrorsAndCompatibilityMatrix_ValidatesAllCases()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         DocumentNode doc = Parser.Parse("""
             {
               user(id: "1") {
@@ -171,7 +170,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void KnownTypeNamesRule_NamedFragmentSpreads_ValidateScalarTargetMissingTargetAndCompatibility()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         DocumentNode doc = Parser.Parse("""
             {
               user(id: "1") {
@@ -203,7 +202,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void KnownTypeNamesRule_Directives_ValidateNamesLocationsArgumentsAndUniqueness()
     {
-        GqlSchema schema = CreateRichSchema(includeMutation: true);
+        Schema schema = CreateRichSchema(includeMutation: true);
         DocumentNode doc = Parser.Parse("""
             query Q($v: Int @skip(if: true)) @include(if: true) @skip(if: false) @skip(if: true) {
               comment @custom @skip(if: true, if: false) @include(extra: 1) {
@@ -239,7 +238,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void LeafFieldSelectionsRule_NullArguments_ThrowArgumentNullException()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         ValidationContext context = new(schema, Parser.Parse("{ comment { id } }"));
         LeafFieldSelectionsRule rule = new();
         FieldNode field = new() { Name = "id" };
@@ -252,7 +251,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void LeafFieldSelectionsRule_UnionDirectFieldAndMissingOrExtraSelections_ReportsErrors()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         DocumentNode doc = Parser.Parse("""
             {
               search(term: "x") {
@@ -280,7 +279,7 @@ public class KnownTypesAndLeafSelectionsTests
     [Fact]
     public void LeafFieldSelectionsRule_FieldArguments_ValidatesDuplicatesUnknownAndRequiredWithoutDefault()
     {
-        GqlSchema schema = CreateRichSchema();
+        Schema schema = CreateRichSchema();
         DocumentNode doc = Parser.Parse("""
             {
               a: user { id }

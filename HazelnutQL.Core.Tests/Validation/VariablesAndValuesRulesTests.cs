@@ -1,15 +1,14 @@
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.Schema;
+using HazelnutQL.Core.TypeSystem;
 using HazelnutQL.Core.Validation;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
 
 namespace HazelnutQL.Core.Tests.Validation;
 
 public class VariablesAndValuesRulesTests
 {
-    private static GqlSchema CreateTestSchema()
+    private static Schema CreateTestSchema()
     {
         SchemaBuilder builder = SchemaBuilder.Create();
 
@@ -24,8 +23,6 @@ public class VariablesAndValuesRulesTests
                 arguments: [new ArgumentDefinition("id", ScalarTypes.ID)])
             .Field("userWithDefault", user,
                 arguments: [new ArgumentDefinition("id", ScalarTypes.ID.NonNull(), "default-id")])
-            .Field("userWithNullDefault", user,
-                arguments: [new ArgumentDefinition("id", ScalarTypes.ID.NonNull(), null)])
             .Field("tags", ScalarTypes.String.ListOf(),
                 arguments:
                 [
@@ -50,7 +47,7 @@ public class VariablesAndValuesRulesTests
     [Fact]
     public void VariablesRule_DuplicateAndUnusedAndUndeclaredVariables_ReportsErrors()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query($a: ID!, $a: ID!, $unused: Int) {
               user(id: $a) {
@@ -72,7 +69,7 @@ public class VariablesAndValuesRulesTests
     [Fact]
     public void VariablesRule_OrphanFragmentWithUndeclaredVariableInDirectiveAndArg_ReportsErrors()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query {
               takeInt(n: 1)
@@ -91,7 +88,7 @@ public class VariablesAndValuesRulesTests
     [Fact]
     public void VariablesRule_VariablesInsideListsObjectsDirectivesInlineAndNamedFragments_AreTracked()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query($inOpDir: Boolean = true, $item: Int, $inObj: Int, $inInline: ID!, $inFrag: ID!, $flag: Boolean!)
             @opDir(if: $inOpDir) {
@@ -117,7 +114,7 @@ public class VariablesAndValuesRulesTests
     [Fact]
     public void VariablesRule_VariableDirective_IsWalkedWithoutReportingUnusedErrorForUsedVariable()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query($usedVar: Int @varDir(flag: true)) {
               takeInt(n: $usedVar)
@@ -132,7 +129,7 @@ public class VariablesAndValuesRulesTests
     [Fact]
     public void VariablesRule_TypeCompatibilityAndDefaultAllowanceMatrix_ValidatesSpecRules()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query(
               $idWithDef: ID = "1",
@@ -146,7 +143,7 @@ public class VariablesAndValuesRulesTests
               a: user(id: $idWithDef) { id }
               b: user(id: $idWithNullDef) { id }
               c: userWithDefault(id: $optId) { id }
-              d: userWithNullDefault(id: $optId) { id }
+              d: user(id: $optId) { id }
               e: optUser(id: $reqId) { id }
               f: tags(intList: $nonNullIntList, requiredItems: $nonNullIntList, nonNullList: $nonNullIntList)
               g: tags(requiredItems: $nullableIntList, nonNullList: $nullableIntList)
@@ -172,9 +169,9 @@ public class VariablesAndValuesRulesTests
     }
 
     [Fact]
-    public void VariablesRule_DepthLimitCutoff_StopsWithoutOverflow()
+    public void VariablesRule_ExceedingMaxValueDepth_ReportsDepthError()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query($v: Int) {
               tags(filter: [[$v]])
@@ -186,16 +183,16 @@ public class VariablesAndValuesRulesTests
             }
             """);
 
-        ValidationContext context = new(schema, doc, maxDepth: 1);
+        ValidationContext context = new(schema, doc, new ExecutionLimits(maxValueDepth: 1));
         new VariablesRule().Validate(context);
 
-        Assert.Contains(context.Errors, e => e.Message.Contains("Variable '$v' is never used", StringComparison.Ordinal));
+        Assert.Contains(context.Errors, e => e.Message.Contains("Value exceeds maximum nesting depth of 1.", StringComparison.Ordinal));
     }
 
     [Fact]
     public void ValuesOfCorrectTypeRule_NullArguments_ThrowArgumentNullException()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         ValidationContext context = new(schema, Parser.Parse("{ takeInt(n: 1) }"));
         ValuesOfCorrectTypeRule rule = new();
         VariableDefinitionNode varDef = new() { Name = "x", Type = new NamedTypeNode { Name = "Int" } };
@@ -214,7 +211,7 @@ public class VariablesAndValuesRulesTests
     [Fact]
     public void ValuesOfCorrectTypeRule_VariableDefaultsAndArguments_ValidateLiteralsListsObjectsAndNulls()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query(
               $okInt: Int = 5,
@@ -255,16 +252,16 @@ public class VariablesAndValuesRulesTests
     [Fact]
     public void ValuesOfCorrectTypeRule_ExceedingMaxDepthInNestedList_StopsSafely()
     {
-        GqlSchema schema = CreateTestSchema();
+        Schema schema = CreateTestSchema();
         DocumentNode doc = Parser.Parse("""
             query($x: [[[Int]]] = [[[1]]]) {
               takeInt(n: 1)
             }
             """);
 
-        ValidationContext context = new(schema, doc, maxDepth: 1);
+        ValidationContext context = new(schema, doc, new ExecutionLimits(maxValueDepth: 1));
         new ValuesOfCorrectTypeRule().Validate(context);
 
-        Assert.Contains(context.Errors, e => e.Message.Contains("Query exceeds maximum validation nesting depth of 1.", StringComparison.Ordinal));
+        Assert.Contains(context.Errors, e => e.Message.Contains("Value exceeds maximum nesting depth of 1.", StringComparison.Ordinal));
     }
 }

@@ -1,25 +1,48 @@
+using System.Diagnostics.CodeAnalysis;
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
 using HazelnutQL.Core.Parsing;
+using HazelnutQL.Core.TypeSystem;
 using HazelnutQL.Core.Validation;
 
 namespace HazelnutQL.Core.Execution;
 
+/// <summary>
+/// Primary entry point for parsing, validating, coercing variables, and executing GraphQL operations.
+/// </summary>
 public class GraphQLEngine
 {
     private readonly ValidationEngine _validationEngine;
     private readonly ExecutionEngine _executionEngine;
+    private readonly ExecutionLimits _limits;
 
+    /// <summary>
+    /// Initializes a new <see cref="GraphQLEngine"/> instance.
+    /// </summary>
     public GraphQLEngine(
         ValidationEngine? validationEngine = null,
-        ExecutionEngine? executionEngine = null)
+        ExecutionLimits? limits = null)
+        : this(validationEngine, ExecutionEngine.Default, limits)
+    {
+    }
+
+    internal GraphQLEngine(
+        ValidationEngine? validationEngine,
+        ExecutionEngine? executionEngine,
+        ExecutionLimits? limits = null)
     {
         _validationEngine = validationEngine ?? ValidationEngine.Default;
         _executionEngine = executionEngine ?? ExecutionEngine.Default;
+        _limits = limits ?? ExecutionLimits.Default;
     }
 
+    /// <summary>
+    /// Parses, validates, coerces variables, and executes a GraphQL request.
+    /// Syntax, validation, coercion, resource-limit, and user-code errors are returned in <see cref="ExecutionResult.Errors"/>;
+    /// only cancellation of <paramref name="cancellationToken"/> (or null arguments) throws.
+    /// </summary>
     public async Task<ExecutionResult> ExecuteAsync(
-        Schema.Schema schema,
+        Schema schema,
         string query,
         IReadOnlyDictionary<string, object?>? variables = null,
         string? operationName = null,
@@ -32,7 +55,7 @@ public class GraphQLEngine
         DocumentNode document;
         try
         {
-            document = Parser.Parse(query);
+            document = Parser.Parse(query, _limits.MaxTextDepth);
         }
         catch (GraphQLSyntaxException ex)
         {
@@ -43,7 +66,7 @@ public class GraphQLEngine
             };
         }
 
-        IReadOnlyList<GraphQLError> validationErrors = _validationEngine.Validate(schema, document);
+        IReadOnlyList<GraphQLError> validationErrors = _validationEngine.Validate(schema, document, _limits);
         if (validationErrors.Count > 0)
         {
             return new ExecutionResult
@@ -53,17 +76,16 @@ public class GraphQLEngine
             };
         }
 
-        (OperationDefinitionNode? operation, GraphQLError? opError) = SelectOperation(document, operationName);
-        if (opError is not null || operation is null)
+        if (!TrySelectOperation(document, operationName, out OperationDefinitionNode? operation, out GraphQLError? opError))
         {
             return new ExecutionResult
             {
                 Data = null,
-                Errors = [opError!]
+                Errors = [opError]
             };
         }
 
-        VariableCoercionResult coercionResult = VariableCoercer.Coerce(schema, operation, variables);
+        VariableCoercionResult coercionResult = VariableCoercer.Coerce(schema, operation, variables, _limits);
         if (coercionResult.HasErrors)
         {
             return new ExecutionResult
@@ -78,12 +100,15 @@ public class GraphQLEngine
             document,
             operation,
             coercionResult.Values,
+            _limits,
             cancellationToken).ConfigureAwait(false);
     }
 
-    private static (OperationDefinitionNode? Operation, GraphQLError? Error) SelectOperation(
+    private static bool TrySelectOperation(
         DocumentNode document,
-        string? operationName)
+        string? operationName,
+        [NotNullWhen(true)] out OperationDefinitionNode? operation,
+        [NotNullWhen(false)] out GraphQLError? error)
     {
         List<OperationDefinitionNode> operations = [];
         foreach (IDefinitionNode definition in document.Definitions)
@@ -94,36 +119,32 @@ public class GraphQLEngine
             }
         }
 
-        if (operations.Count == 0)
-        {
-            return (null, new GraphQLError("Document does not contain any operations.", [document.Location]));
-        }
-
-        if (string.IsNullOrEmpty(operationName))
+        if (operationName is null)
         {
             if (operations.Count == 1)
             {
-                return (operations[0], null);
+                operation = operations[0];
+                error = null;
+                return true;
             }
 
-            return (null, new GraphQLError("Must provide operation name if query contains multiple operations.", [document.Location]));
+            operation = null;
+            error = new GraphQLError("Must provide operation name if query contains multiple operations.", [document.Location]);
+            return false;
         }
 
-        OperationDefinitionNode? matching = null;
         foreach (OperationDefinitionNode op in operations)
         {
             if (string.Equals(op.Name, operationName, StringComparison.Ordinal))
             {
-                matching = op;
-                break;
+                operation = op;
+                error = null;
+                return true;
             }
         }
 
-        if (matching is null)
-        {
-            return (null, new GraphQLError($"Unknown operation named '{operationName}'.", [document.Location]));
-        }
-
-        return (matching, null);
+        operation = null;
+        error = new GraphQLError($"Unknown operation named '{operationName}'.", [document.Location]);
+        return false;
     }
 }

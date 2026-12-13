@@ -1,14 +1,13 @@
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.Execution;
 using HazelnutQL.Core.Parsing;
-using HazelnutQL.Core.Schema;
-using GqlSchema = HazelnutQL.Core.Schema.Schema;
+using HazelnutQL.Core.TypeSystem;
 
 namespace HazelnutQL.Core.Tests.Execution;
 
 public class VariableCoercerTests
 {
-    private static GqlSchema CreateSchema()
+    private static Schema CreateSchema()
     {
         SchemaBuilder builder = SchemaBuilder.Create();
         ObjectType user = builder.Object("User", u => u.Field("id", ScalarTypes.ID));
@@ -21,7 +20,7 @@ public class VariableCoercerTests
     [Fact]
     public void Coerce_NullSchemaOrOperation_ThrowsArgumentNullException()
     {
-        GqlSchema schema = CreateSchema();
+        Schema schema = CreateSchema();
         OperationDefinitionNode op = Assert.IsType<OperationDefinitionNode>(Parser.Parse("{ ping }").Definitions[0]);
 
         Assert.Equal("schema", Assert.Throws<ArgumentNullException>(() => VariableCoercer.Coerce(null!, op, null)).ParamName);

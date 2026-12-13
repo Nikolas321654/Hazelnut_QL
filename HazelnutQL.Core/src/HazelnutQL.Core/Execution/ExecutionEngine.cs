@@ -3,8 +3,8 @@ using System.Text.Json;
 using HazelnutQL.Core.AST;
 using HazelnutQL.Core.AST.Interfaces;
 using HazelnutQL.Core.Parsing.Lexer;
-using HazelnutQL.Core.Schema;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
 namespace HazelnutQL.Core.Execution;
 
@@ -21,11 +21,33 @@ public class ExecutionEngine
         public static CompletedValue FromValue(object? value) => new(value, false);
     }
 
-    public async Task<ExecutionResult> ExecuteAsync(
-        Schema.Schema schema,
+    private sealed class ExecutionContext(
+        Schema schema,
+        IReadOnlyDictionary<string, FragmentDefinitionNode> fragments,
+        CoercedVariables variables,
+        ExecutionLimits limits,
+        CancellationToken cancellationToken)
+    {
+        public Schema Schema { get; } = schema;
+        public IReadOnlyDictionary<string, FragmentDefinitionNode> Fragments { get; } = fragments;
+        public CoercedVariables Variables { get; } = variables;
+        public ExecutionLimits Limits { get; } = limits;
+        public CancellationToken CancellationToken { get; } = cancellationToken;
+        public List<GraphQLError> Errors { get; } = [];
+
+        public ExecutionContext CreateBranch() =>
+            new(Schema, Fragments, Variables, Limits, CancellationToken);
+
+        public void RecordError(string message, SourceLocation location, IReadOnlyList<object> path) =>
+            Errors.Add(new GraphQLError(message, [location], path));
+    }
+
+    internal async Task<ExecutionResult> ExecuteAsync(
+        Schema schema,
         DocumentNode document,
         OperationDefinitionNode operation,
-        IReadOnlyDictionary<string, object?> variables,
+        CoercedVariables variables,
+        ExecutionLimits? limits = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(schema);
@@ -33,6 +55,8 @@ public class ExecutionEngine
         ArgumentNullException.ThrowIfNull(operation);
         ArgumentNullException.ThrowIfNull(variables);
         cancellationToken.ThrowIfCancellationRequested();
+
+        ExecutionLimits effectiveLimits = limits ?? ExecutionLimits.Default;
 
         ObjectType? rootType = operation.Operation == OperationType.Query ? schema.Query : schema.Mutation;
         if (rootType is null)
@@ -56,8 +80,7 @@ public class ExecutionEngine
             }
         }
 
-        List<GraphQLError> errors = [];
-        Lock errorLock = new();
+        ExecutionContext context = new(schema, fragments, variables, effectiveLimits, cancellationToken);
 
         Dictionary<string, List<FieldNode>> groupedFields;
         try
@@ -68,14 +91,24 @@ public class ExecutionEngine
                 operation.SelectionSet,
                 fragments,
                 variables,
-                new HashSet<string>(StringComparer.Ordinal));
+                new HashSet<string>(StringComparer.Ordinal),
+                0,
+                effectiveLimits.MaxExpandedDepth);
         }
-        catch (FormatException ex)
+        catch (GraphQLRequestException ex)
         {
             return new ExecutionResult
             {
                 Data = null,
-                Errors = [new GraphQLError(ex.Message, [operation.Location])]
+                Errors = [new GraphQLError(ex.Message, [ex.Location ?? operation.Location])]
+            };
+        }
+        catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+        {
+            return new ExecutionResult
+            {
+                Data = null,
+                Errors = [new GraphQLError(ExecutionErrorHelper.NormalizeErrorMessage(ex), [operation.Location])]
             };
         }
 
@@ -83,10 +116,8 @@ public class ExecutionEngine
         try
         {
             data = operation.Operation == OperationType.Mutation
-                ? await ExecuteFieldsSeriallyAsync(schema, rootType, null, groupedFields, fragments, variables, [],
-                    errors, errorLock, cancellationToken).ConfigureAwait(false)
-                : await ExecuteFieldsParallelAsync(schema, rootType, null, groupedFields, fragments, variables, [],
-                    errors, errorLock, cancellationToken).ConfigureAwait(false);
+                ? await ExecuteFieldsSeriallyAsync(context, rootType, null, groupedFields, []).ConfigureAwait(false)
+                : await ExecuteFieldsParallelAsync(context, rootType, null, groupedFields, []).ConfigureAwait(false);
         }
         catch (NonNullViolationException)
         {
@@ -97,44 +128,50 @@ public class ExecutionEngine
         return new ExecutionResult
         {
             Data = data,
-            Errors = errors
+            Errors = context.Errors
         };
     }
 
     private static async Task<Dictionary<string, object?>> ExecuteFieldsParallelAsync(
-        Schema.Schema schema,
+        ExecutionContext context,
         ObjectType parentType,
         object? source,
         Dictionary<string, List<FieldNode>> groupedFields,
-        IReadOnlyDictionary<string, FragmentDefinitionNode> fragments,
-        IReadOnlyDictionary<string, object?> variables,
-        IReadOnlyList<object> path,
-        List<GraphQLError> errors,
-        Lock errorLock,
-        CancellationToken cancellationToken)
+        IReadOnlyList<object> path)
     {
         List<string> keys = [.. groupedFields.Keys];
         Task<object?>[] tasks = new Task<object?>[keys.Count];
+        ExecutionContext[] branches = new ExecutionContext[keys.Count];
 
         for (int i = 0; i < keys.Count; i++)
         {
             string responseKey = keys[i];
             List<FieldNode> fieldNodes = groupedFields[responseKey];
             IReadOnlyList<object> fieldPath = AppendPath(path, responseKey);
-            tasks[i] = ExecuteFieldAsync(
-                schema,
-                parentType,
-                source,
-                fieldNodes,
-                fragments,
-                variables,
-                fieldPath,
-                errors,
-                errorLock,
-                cancellationToken);
+            ExecutionContext branch = context.CreateBranch();
+            branches[i] = branch;
+            tasks[i] = ExecuteFieldAsync(branch, parentType, source, fieldNodes, fieldPath);
         }
 
-        object?[] completedValues = await Task.WhenAll(tasks).ConfigureAwait(false);
+        object?[] completedValues;
+        try
+        {
+            completedValues = await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch (NonNullViolationException)
+        {
+            foreach (ExecutionContext branch in branches)
+            {
+                context.Errors.AddRange(branch.Errors);
+            }
+
+            throw;
+        }
+
+        foreach (ExecutionContext branch in branches)
+        {
+            context.Errors.AddRange(branch.Errors);
+        }
 
         Dictionary<string, object?> result = new(keys.Count, StringComparer.Ordinal);
         for (int i = 0; i < keys.Count; i++)
@@ -146,57 +183,38 @@ public class ExecutionEngine
     }
 
     private static async Task<Dictionary<string, object?>> ExecuteFieldsSeriallyAsync(
-        Schema.Schema schema,
+        ExecutionContext context,
         ObjectType parentType,
         object? source,
         Dictionary<string, List<FieldNode>> groupedFields,
-        IReadOnlyDictionary<string, FragmentDefinitionNode> fragments,
-        IReadOnlyDictionary<string, object?> variables,
-        IReadOnlyList<object> path,
-        List<GraphQLError> errors,
-        Lock errorLock,
-        CancellationToken cancellationToken)
+        IReadOnlyList<object> path)
     {
         Dictionary<string, object?> result = new(groupedFields.Count, StringComparer.Ordinal);
 
         foreach ((string responseKey, List<FieldNode> fieldNodes) in groupedFields)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            context.CancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<object> fieldPath = AppendPath(path, responseKey);
-            result[responseKey] = await ExecuteFieldAsync(
-                schema,
-                parentType,
-                source,
-                fieldNodes,
-                fragments,
-                variables,
-                fieldPath,
-                errors,
-                errorLock,
-                cancellationToken).ConfigureAwait(false);
+            result[responseKey] = await ExecuteFieldAsync(context, parentType, source, fieldNodes, fieldPath)
+                .ConfigureAwait(false);
         }
 
         return result;
     }
 
     private static async Task<object?> ExecuteFieldAsync(
-        Schema.Schema schema,
+        ExecutionContext context,
         ObjectType parentType,
         object? source,
         List<FieldNode> fieldNodes,
-        IReadOnlyDictionary<string, FragmentDefinitionNode> fragments,
-        IReadOnlyDictionary<string, object?> variables,
-        IReadOnlyList<object> path,
-        List<GraphQLError> errors,
-        Lock errorLock,
-        CancellationToken cancellationToken)
+        IReadOnlyList<object> path)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        context.CancellationToken.ThrowIfCancellationRequested();
         FieldNode primaryNode = fieldNodes[0];
 
         if (!parentType.Fields.TryGetValue(primaryNode.Name, out FieldDefinition? fieldDef))
         {
-            RecordError(errors, errorLock, $"Field '{primaryNode.Name}' does not exist on type '{parentType.Name}'.",
+            context.RecordError($"Field '{primaryNode.Name}' does not exist on type '{parentType.Name}'.",
                 primaryNode.Location, path);
             return null;
         }
@@ -206,29 +224,34 @@ public class ExecutionEngine
 
         try
         {
-            Dictionary<string, object?> coercedArgs = BuildArguments(fieldDef, primaryNode.Arguments, variables);
+            Dictionary<string, object?> coercedArgs = BuildArguments(
+                fieldDef,
+                primaryNode.Arguments,
+                context.Variables,
+                context.Limits.MaxValueDepth);
+
             if (fieldDef.Resolver is not null)
             {
-                ResolveFieldContext context = new()
+                ResolveFieldContext fieldContext = new()
                 {
                     Source = source,
                     Arguments = coercedArgs,
-                    CancellationToken = cancellationToken
+                    CancellationToken = context.CancellationToken
                 };
-                resolvedValue = await fieldDef.Resolver(context).ConfigureAwait(false);
+                resolvedValue = await fieldDef.Resolver(fieldContext).ConfigureAwait(false);
             }
             else
             {
                 resolvedValue = ResolveDefault(source, primaryNode.Name);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
         {
-            RecordError(errors, errorLock, ex.Message, primaryNode.Location, path);
+            context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), primaryNode.Location, path);
 
             if (isNonNull)
             {
@@ -239,39 +262,32 @@ public class ExecutionEngine
         }
 
         CompletedValue completed = await CompleteValueAsync(
-            schema,
+            context,
             fieldDef.Type,
             fieldNodes,
             resolvedValue,
-            fragments,
-            variables,
-            path,
-            errors,
-            errorLock,
-            cancellationToken).ConfigureAwait(false);
+            path).ConfigureAwait(false);
 
         return completed.Value;
     }
 
     private static async Task<CompletedValue> CompleteValueAsync(
-        Schema.Schema schema,
+        ExecutionContext context,
         IGraphQLType fieldType,
         List<FieldNode> fieldNodes,
         object? result,
-        IReadOnlyDictionary<string, FragmentDefinitionNode> fragments,
-        IReadOnlyDictionary<string, object?> variables,
-        IReadOnlyList<object> path,
-        List<GraphQLError> errors,
-        Lock errorLock,
-        CancellationToken cancellationToken)
+        IReadOnlyList<object> path)
     {
         if (fieldType is NonNullType nonNull)
         {
-            if (ValueCoercer.IsNull(result))
+            if (!TryCheckIsNull(context, result, fieldNodes[0], path, out bool isNull))
             {
-                RecordError(
-                    errors,
-                    errorLock,
+                throw new NonNullViolationException();
+            }
+
+            if (isNull)
+            {
+                context.RecordError(
                     $"Cannot return null for non-nullable field '{fieldNodes[0].Name}'.",
                     fieldNodes[0].Location,
                     path);
@@ -279,24 +295,22 @@ public class ExecutionEngine
             }
 
             CompletedValue completed = await CompleteValueAsync(
-                schema,
+                context,
                 nonNull.InnerType,
                 fieldNodes,
                 result,
-                fragments,
-                variables,
-                path,
-                errors,
-                errorLock,
-                cancellationToken).ConfigureAwait(false);
+                path).ConfigureAwait(false);
 
-            if (completed.Value is null)
+            if (!TryCheckIsNull(context, completed.Value, fieldNodes[0], path, out bool completedIsNull))
+            {
+                throw new NonNullViolationException();
+            }
+
+            if (completedIsNull)
             {
                 if (!completed.Failed)
                 {
-                    RecordError(
-                        errors,
-                        errorLock,
+                    context.RecordError(
                         $"Cannot return null for non-nullable field '{fieldNodes[0].Name}'.",
                         fieldNodes[0].Location,
                         path);
@@ -308,7 +322,12 @@ public class ExecutionEngine
             return completed;
         }
 
-        if (ValueCoercer.IsNull(result))
+        if (!TryCheckIsNull(context, result, fieldNodes[0], path, out bool nullableIsNull))
+        {
+            return CompletedValue.Failure;
+        }
+
+        if (nullableIsNull || result is null)
         {
             return CompletedValue.Null;
         }
@@ -320,85 +339,51 @@ public class ExecutionEngine
                 {
                     return CompletedValue.FromValue(scalar.Serialize(result));
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
                 {
-                    RecordError(errors, errorLock, ex.Message, fieldNodes[0].Location, path);
+                    context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
                     return CompletedValue.Failure;
                 }
 
             case ListType listType:
-                return await CompleteListValueAsync(
-                    schema,
-                    listType,
-                    fieldNodes,
-                    result!,
-                    fragments,
-                    variables,
-                    path,
-                    errors,
-                    errorLock,
-                    cancellationToken).ConfigureAwait(false);
+                return await CompleteListValueAsync(context, listType, fieldNodes, result, path).ConfigureAwait(false);
 
             case ObjectType objectType:
-                return await CompleteObjectValueAsync(
-                    schema,
-                    objectType,
-                    fieldNodes,
-                    result!,
-                    fragments,
-                    variables,
-                    path,
-                    errors,
-                    errorLock,
-                    cancellationToken).ConfigureAwait(false);
+                return await CompleteObjectValueAsync(context, objectType, fieldNodes, result, path).ConfigureAwait(false);
 
             case UnionType unionType:
                 ObjectType? resolvedType;
                 try
                 {
-                    resolvedType = unionType.ResolveType(result!);
+                    resolvedType = unionType.ResolveType(result);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
                 {
-                    RecordError(errors, errorLock, ex.Message, fieldNodes[0].Location, path);
+                    context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
                     return CompletedValue.Failure;
                 }
 
                 if (resolvedType is null || !unionType.Contains(resolvedType))
                 {
-                    RecordError(
-                        errors,
-                        errorLock,
+                    context.RecordError(
                         $"Runtime type could not be resolved for union '{unionType.Name}'.",
                         fieldNodes[0].Location,
                         path);
                     return CompletedValue.Failure;
                 }
 
-                return await CompleteObjectValueAsync(
-                    schema,
-                    resolvedType,
-                    fieldNodes,
-                    result!,
-                    fragments,
-                    variables,
-                    path,
-                    errors,
-                    errorLock,
-                    cancellationToken).ConfigureAwait(false);
+                return await CompleteObjectValueAsync(context, resolvedType, fieldNodes, result, path).ConfigureAwait(false);
 
             default:
-                RecordError(
-                    errors,
-                    errorLock,
+                context.RecordError(
                     $"Unsupported output type '{fieldType.Name}'.",
                     fieldNodes[0].Location,
                     path);
@@ -407,54 +392,79 @@ public class ExecutionEngine
     }
 
     private static async Task<CompletedValue> CompleteListValueAsync(
-        Schema.Schema schema,
+        ExecutionContext context,
         ListType listType,
         List<FieldNode> fieldNodes,
         object result,
-        IReadOnlyDictionary<string, FragmentDefinitionNode> fragments,
-        IReadOnlyDictionary<string, object?> variables,
-        IReadOnlyList<object> path,
-        List<GraphQLError> errors,
-        Lock errorLock,
-        CancellationToken cancellationToken)
+        IReadOnlyList<object> path)
     {
         if (result is JsonElement json)
         {
-            if (json.ValueKind != JsonValueKind.Array)
+            JsonElement.ArrayEnumerator jsonEnumerator;
+            int jsonLength;
+            try
             {
-                RecordError(
-                    errors,
-                    errorLock,
-                    $"Expected an enumerable value for list field '{fieldNodes[0].Name}'.",
-                    fieldNodes[0].Location,
-                    path);
+                if (json.ValueKind != JsonValueKind.Array)
+                {
+                    context.RecordError(
+                        $"Expected an enumerable value for list field '{fieldNodes[0].Name}'.",
+                        fieldNodes[0].Location,
+                        path);
+                    return CompletedValue.Failure;
+                }
+
+                jsonLength = json.GetArrayLength();
+                jsonEnumerator = json.EnumerateArray();
+            }
+            catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+            {
+                context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
                 return CompletedValue.Failure;
             }
 
-            List<object?> jsonItems = new(json.GetArrayLength());
+            List<object?> jsonItems = new(jsonLength);
             int jsonIndex = 0;
-            foreach (JsonElement elem in json.EnumerateArray())
+            while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                context.CancellationToken.ThrowIfCancellationRequested();
+                JsonElement elem;
+                try
+                {
+                    if (!jsonEnumerator.MoveNext())
+                    {
+                        break;
+                    }
+
+                    elem = jsonEnumerator.Current;
+                }
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+                {
+                    context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
+                    return CompletedValue.Failure;
+                }
+
                 IReadOnlyList<object> itemPath = AppendPath(path, jsonIndex);
                 try
                 {
                     CompletedValue completedItem = await CompleteValueAsync(
-                        schema,
+                        context,
                         listType.ElementType,
                         fieldNodes,
                         elem,
-                        fragments,
-                        variables,
-                        itemPath,
-                        errors,
-                        errorLock,
-                        cancellationToken).ConfigureAwait(false);
+                        itemPath).ConfigureAwait(false);
                     jsonItems.Add(completedItem.Value);
                 }
                 catch (NonNullViolationException)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    context.CancellationToken.ThrowIfCancellationRequested();
                     return CompletedValue.Failure;
                 }
 
@@ -464,11 +474,12 @@ public class ExecutionEngine
             return CompletedValue.FromValue(jsonItems);
         }
 
-        if (result is not IEnumerable enumerable || result is string)
+        if (result is not IEnumerable enumerable
+            || result is string
+            || result is IDictionary
+            || result is IEnumerable<KeyValuePair<string, object?>>)
         {
-            RecordError(
-                errors,
-                errorLock,
+            context.RecordError(
                 $"Expected an enumerable value for list field '{fieldNodes[0].Name}'.",
                 fieldNodes[0].Location,
                 path);
@@ -482,21 +493,22 @@ public class ExecutionEngine
         {
             enumerator = enumerable.GetEnumerator();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
         {
-            RecordError(errors, errorLock, ex.Message, fieldNodes[0].Location, path);
+            context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
             return CompletedValue.Failure;
         }
 
+        bool disposeFailed = false;
         try
         {
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                context.CancellationToken.ThrowIfCancellationRequested();
 
                 bool hasNext;
                 object? item;
@@ -510,13 +522,13 @@ public class ExecutionEngine
 
                     item = enumerator.Current;
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
                 {
-                    RecordError(errors, errorLock, ex.Message, fieldNodes[0].Location, path);
+                    context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
                     return CompletedValue.Failure;
                 }
 
@@ -524,21 +536,16 @@ public class ExecutionEngine
                 try
                 {
                     CompletedValue completedItem = await CompleteValueAsync(
-                        schema,
+                        context,
                         listType.ElementType,
                         fieldNodes,
                         item,
-                        fragments,
-                        variables,
-                        itemPath,
-                        errors,
-                        errorLock,
-                        cancellationToken).ConfigureAwait(false);
+                        itemPath).ConfigureAwait(false);
                     items.Add(completedItem.Value);
                 }
                 catch (NonNullViolationException)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    context.CancellationToken.ThrowIfCancellationRequested();
                     return CompletedValue.Failure;
                 }
 
@@ -549,71 +556,79 @@ public class ExecutionEngine
         {
             if (enumerator is IDisposable disposable)
             {
-                disposable.Dispose();
+                try
+                {
+                    disposable.Dispose();
+                }
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+                {
+                    context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
+                    disposeFailed = true;
+                }
             }
         }
 
-        return CompletedValue.FromValue(items);
+        return disposeFailed ? CompletedValue.Failure : CompletedValue.FromValue(items);
     }
 
     private static async Task<CompletedValue> CompleteObjectValueAsync(
-        Schema.Schema schema,
+        ExecutionContext context,
         ObjectType objectType,
         List<FieldNode> fieldNodes,
         object result,
-        IReadOnlyDictionary<string, FragmentDefinitionNode> fragments,
-        IReadOnlyDictionary<string, object?> variables,
-        IReadOnlyList<object> path,
-        List<GraphQLError> errors,
-        Lock errorLock,
-        CancellationToken cancellationToken)
+        IReadOnlyList<object> path)
     {
         SelectionSetNode mergedSelectionSet = MergeSelectionSets(fieldNodes);
         Dictionary<string, List<FieldNode>> groupedSubfields;
         try
         {
             groupedSubfields = FieldCollector.CollectFields(
-                schema,
+                context.Schema,
                 objectType,
                 mergedSelectionSet,
-                fragments,
-                variables,
+                context.Fragments,
+                context.Variables,
                 new HashSet<string>(StringComparer.Ordinal),
-                path.Count);
+                path.Count,
+                context.Limits.MaxExpandedDepth);
         }
-        catch (FormatException ex)
+        catch (GraphQLRequestException ex)
         {
-            RecordError(errors, errorLock, ex.Message, fieldNodes[0].Location, path);
+            context.RecordError(ex.Message, ex.Location ?? fieldNodes[0].Location, path);
+            return CompletedValue.Failure;
+        }
+        catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+        {
+            context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
             return CompletedValue.Failure;
         }
 
         try
         {
             Dictionary<string, object?> obj = await ExecuteFieldsParallelAsync(
-                schema,
+                context,
                 objectType,
                 result,
                 groupedSubfields,
-                fragments,
-                variables,
-                path,
-                errors,
-                errorLock,
-                cancellationToken).ConfigureAwait(false);
+                path).ConfigureAwait(false);
             return CompletedValue.FromValue(obj);
         }
         catch (NonNullViolationException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            context.CancellationToken.ThrowIfCancellationRequested();
             return CompletedValue.Failure;
         }
     }
 
     private static SelectionSetNode MergeSelectionSets(List<FieldNode> fieldNodes)
     {
-        if (fieldNodes.Count == 1 && fieldNodes[0].SelectionSet is not null)
+        if (fieldNodes.Count == 1 && fieldNodes[0].SelectionSet is { } singleSelectionSet)
         {
-            return fieldNodes[0].SelectionSet!;
+            return singleSelectionSet;
         }
 
         List<ISelectionNode> selections = [];
@@ -636,7 +651,8 @@ public class ExecutionEngine
     private static Dictionary<string, object?> BuildArguments(
         FieldDefinition fieldDef,
         IReadOnlyList<ArgumentNode> argumentNodes,
-        IReadOnlyDictionary<string, object?> variables)
+        CoercedVariables variables,
+        int maxValueDepth)
     {
         Dictionary<string, object?> result = new(StringComparer.Ordinal);
         HashSet<string> provided = new(StringComparer.Ordinal);
@@ -653,7 +669,8 @@ public class ExecutionEngine
                 argDef.Type,
                 variables,
                 argNode.Name,
-                out object? coercedValue))
+                out object? coercedValue,
+                maxValueDepth))
             {
                 provided.Add(argNode.Name);
                 result[argNode.Name] = coercedValue;
@@ -664,7 +681,7 @@ public class ExecutionEngine
         {
             if (!provided.Contains(name) && argDef.HasDefaultValue)
             {
-                result[name] = ValueCoercer.CoerceRuntimeValue(argDef.Type, argDef.DefaultValue, name);
+                result[name] = ValueCoercer.CoerceRuntimeValue(argDef.Type, argDef.DefaultValue, name, maxValueDepth);
             }
         }
 
@@ -683,7 +700,36 @@ public class ExecutionEngine
             return dict.TryGetValue(fieldName, out object? value) ? value : null;
         }
 
+        if (source is JsonElement { ValueKind: JsonValueKind.Object } jsonObj)
+        {
+            return jsonObj.TryGetProperty(fieldName, out JsonElement prop) ? prop : null;
+        }
+
         return null;
+    }
+
+    private static bool TryCheckIsNull(
+        ExecutionContext context,
+        object? value,
+        FieldNode primaryNode,
+        IReadOnlyList<object> path,
+        out bool isNull)
+    {
+        try
+        {
+            isNull = ValueCoercer.IsNull(value);
+            return true;
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+        {
+            context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), primaryNode.Location, path);
+            isNull = false;
+            return false;
+        }
     }
 
     private static IReadOnlyList<object> AppendPath(IReadOnlyList<object> path, object segment)
@@ -696,18 +742,5 @@ public class ExecutionEngine
 
         next[path.Count] = segment;
         return next;
-    }
-
-    private static void RecordError(
-        List<GraphQLError> errors,
-        Lock errorLock,
-        string message,
-        SourceLocation location,
-        IReadOnlyList<object> path)
-    {
-        lock (errorLock)
-        {
-            errors.Add(new GraphQLError(message, [location], path));
-        }
     }
 }

@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using HazelnutQL.Core.AST;
 
-namespace HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.TypeSystem;
 
 public static class ScalarTypes
 {
@@ -31,19 +31,31 @@ public static class ScalarTypes
         };
     }
 
-    private static object? ParseIntInput(object raw) => CoerceInt(Unwrap(raw));
+    private static object? ParseIntInput(object raw)
+    {
+        if (raw is JsonElement { ValueKind: JsonValueKind.Number } je && !je.TryGetInt64(out _))
+        {
+            throw new FormatException($"Int cannot represent non-integer value: {je.GetRawText()}");
+        }
+
+        return CoerceInt(Unwrap(raw));
+    }
 
     private static object? SerializeIntOutput(object raw) => CoerceInt(Unwrap(raw));
 
     private static object? ParseIntLiteral(ValueNode literal)
     {
-        if (literal is IntValueNode intNode
-            && int.TryParse(intNode.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int parsed))
+        if (literal is IntValueNode intNode)
         {
-            return parsed;
+            if (int.TryParse(intNode.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int parsed))
+            {
+                return parsed;
+            }
+
+            throw new FormatException($"Int cannot represent non 32-bit signed integer value: {intNode.Value}");
         }
 
-        throw new FormatException($"Int cannot represent non-integer value: {literal.GetType().Name}");
+        throw new FormatException($"Int cannot represent non-integer value: {FormatLiteral(literal)}");
     }
 
     private static int CoerceInt(object value)
@@ -78,14 +90,18 @@ public static class ScalarTypes
             _ => null
         };
 
-        if (lexeme is not null
-            && double.TryParse(lexeme, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
-            && double.IsFinite(parsed))
+        if (lexeme is not null)
         {
-            return parsed;
+            if (double.TryParse(lexeme, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+                && double.IsFinite(parsed))
+            {
+                return parsed;
+            }
+
+            throw new FormatException($"Float cannot represent non-finite value: {lexeme}");
         }
 
-        throw new FormatException($"Float cannot represent value: {literal.GetType().Name}");
+        throw new FormatException($"Float cannot represent value: {FormatLiteral(literal)}");
     }
 
     private static double CoerceFloat(object value)
@@ -213,4 +229,15 @@ public static class ScalarTypes
             _ => throw new FormatException($"ID cannot represent value: {raw}")
         };
     }
+
+    private static string FormatLiteral(ValueNode literal) => literal switch
+    {
+        IntValueNode i => i.Value,
+        FloatValueNode f => f.Value,
+        StringValueNode s => $"\"{s.Value}\"",
+        BooleanValueNode b => b.Value ? "true" : "false",
+        NullValueNode => "null",
+        EnumValueNode e => e.Value,
+        _ => literal.GetType().Name
+    };
 }

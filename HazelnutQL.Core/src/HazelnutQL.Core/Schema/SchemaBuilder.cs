@@ -1,7 +1,7 @@
 using HazelnutQL.Core.Execution.Interfaces;
-using HazelnutQL.Core.Schema.Interfaces;
+using HazelnutQL.Core.TypeSystem.Interfaces;
 
-namespace HazelnutQL.Core.Schema;
+namespace HazelnutQL.Core.TypeSystem;
 
 public static class TypeExtensions
 {
@@ -16,6 +16,18 @@ public sealed class ObjectTypeBuilder
 
     internal ObjectTypeBuilder(ObjectType type) => _type = type;
 
+    /// <summary>
+    /// Adds an asynchronous field to the object type.
+    /// </summary>
+    /// <param name="name">The GraphQL field name.</param>
+    /// <param name="type">The field's GraphQL output type.</param>
+    /// <param name="resolver">
+    /// Optional resolver returning a scalar, list (<see cref="System.Collections.IEnumerable"/> except strings/dictionaries, or JSON array),
+    /// object (dictionary, <see cref="System.Text.Json.JsonElement"/> object, or custom object for explicit sub-resolvers), or union value.
+    /// When <see langword="null"/>, the default resolver reads dictionaries or <see cref="System.Text.Json.JsonElement"/> objects by field name.
+    /// Only cancellation of the request's <see cref="System.Threading.CancellationToken"/> aborts the request; all other exceptions become execution errors.
+    /// </param>
+    /// <param name="arguments">Optional field argument definitions.</param>
     public ObjectTypeBuilder Field(
         string name,
         IGraphQLType type,
@@ -26,6 +38,16 @@ public sealed class ObjectTypeBuilder
         return this;
     }
 
+    /// <summary>
+    /// Adds a synchronous field to the object type.
+    /// </summary>
+    /// <param name="name">The GraphQL field name.</param>
+    /// <param name="type">The field's GraphQL output type.</param>
+    /// <param name="resolver">
+    /// Synchronous resolver returning a scalar, list, object, or union value.
+    /// Only cancellation of the request's <see cref="System.Threading.CancellationToken"/> aborts the request; all other exceptions become execution errors.
+    /// </param>
+    /// <param name="arguments">Optional field argument definitions.</param>
     public ObjectTypeBuilder Field(
         string name,
         IGraphQLType type,

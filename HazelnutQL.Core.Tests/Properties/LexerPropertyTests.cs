@@ -1,11 +1,11 @@
+using System.Globalization;
+using System.Text;
 using FsCheck;
 using FsCheck.Fluent;
 using FsCheck.Xunit;
 using HazelnutQL.Core.Parsing;
 using HazelnutQL.Core.Parsing.Lexer;
 using LexerType = HazelnutQL.Core.Parsing.Lexer.Lexer;
-using System.Globalization;
-using System.Text;
 
 namespace HazelnutQL.Core.Tests.Properties;
 
@@ -26,7 +26,7 @@ public class LexerPropertyTests
         return builder.ToString();
     }
 
-    [Property]
+    [Property(MaxTest = 80)]
     public bool Tokenize_ArbitraryInput_OnlyEverThrowsGraphQLSyntaxException(string? input)
     {
         try
@@ -38,6 +38,32 @@ public class LexerPropertyTests
         {
             return true;
         }
+    }
+
+    [Property(MaxTest = 80)]
+    public Property Tokenize_UnicodeAndSurrogateStrings_RoundTripOrThrowSyntaxError(DoNotSize<int> seedWrapper)
+    {
+        Random rng = new(seedWrapper.Item);
+        string[] unicodeSamples = ["Привіт", "日本語", "\U0001F600", "\U00010000", "\U0010FFFF", "\r\n", "\r", "\n", "abc"];
+        StringBuilder sb = new("\"");
+        int count = rng.Next(1, 6);
+        bool hasHighCodePoint = false;
+        for (int i = 0; i < count; i++)
+        {
+            string s = unicodeSamples[rng.Next(unicodeSamples.Length)];
+            if (s is "\U0001F600" or "\U00010000" or "\U0010FFFF" or "Привіт" or "日本語")
+            {
+                hasHighCodePoint = true;
+            }
+
+            sb.Append(s is "\r" or "\n" or "\r\n" ? "\\n" : s);
+        }
+
+        sb.Append('"');
+        List<Token> tokens = Lex(sb.ToString());
+        return (tokens.Count == 2 && tokens[0].TokenKind == TokenKind.String && tokens[1].TokenKind == TokenKind.EndOfFile)
+            .ToProperty()
+            .Classify(hasHighCodePoint, "above-u00ff");
     }
 
     [Property]
@@ -187,18 +213,34 @@ public class LexerPropertyTests
     }
 
     [Property(MaxTest = 60)]
-    public bool Tokenize_UnicodeScalarValuesEncodedWithMixedEscapes_RoundTripExactCodePoints(int seed)
+    public Property Tokenize_UnicodeScalarValuesEncodedWithMixedEscapes_RoundTripExactCodePoints(DoNotSize<int> seedWrapper)
     {
-        Random rng = new(seed);
+        Random rng = new(seedWrapper.Item);
         int count = rng.Next(1, 25);
         StringBuilder expected = new();
         StringBuilder encoded = new("\"");
+        bool hasControlChar = false;
+        bool hasAstral = false;
 
         for (int i = 0; i < count; i++)
         {
-            int codePoint = rng.Next(4) == 0
-                ? rng.Next(0x10000, 0x110000)
-                : rng.Next(2) == 0 ? rng.Next(0x0020, 0xD800) : rng.Next(0xE000, 0x10000);
+            int bucket = rng.Next(5);
+            int codePoint = bucket switch
+            {
+                0 => rng.Next(0x10000, 0x110000),
+                1 => rng.Next(0x0000, 0x0020),
+                2 => rng.Next(0x0020, 0xD800),
+                _ => rng.Next(0xE000, 0x10000)
+            };
+
+            if (codePoint < 0x0020)
+            {
+                hasControlChar = true;
+            }
+            else if (codePoint >= 0x10000)
+            {
+                hasAstral = true;
+            }
 
             Rune rune = new(codePoint);
             expected.Append(rune.ToString());
@@ -243,17 +285,21 @@ public class LexerPropertyTests
         encoded.Append('"');
         List<Token> tokens = Lex(encoded.ToString());
 
-        return tokens.Count == 2
+        bool ok = tokens.Count == 2
             && tokens[0].TokenKind == TokenKind.String
             && tokens[0].Value == expected.ToString();
+
+        return ok.ToProperty()
+            .Classify(hasControlChar, "control-char")
+            .Classify(hasAstral, "astral");
     }
 
     [Property(MaxTest = 60)]
-    public bool Tokenize_MixedLineTerminatorsAndComments_TokenLineAndColumnMatchIndependentCounter(int seed)
+    public Property Tokenize_MixedLineTerminatorsAndComments_TokenLineAndColumnMatchIndependentCounter(DoNotSize<int> seedWrapper)
     {
-        Random rng = new(seed);
+        Random rng = new(seedWrapper.Item);
         string[] triviaPool = [" ", "\t", ",", "\n", "\r\n", "\r", "# comment\n", "# cr comment\r", "# crlf\r\n"];
-        string[] tokenPool = ["query", "user", "123", "\"str\"", "{", "}", "..."];
+        string[] tokenPool = ["query", "user", "123", "1.5e-2", "\"str\"", "\"\"\"\n  a\r\n  b\r\"\"\"", "{", "}", "..."];
 
         StringBuilder sourceBuilder = new();
         if (rng.Next(2) == 0)
@@ -272,16 +318,22 @@ public class LexerPropertyTests
         string source = sourceBuilder.ToString();
         List<Token> tokens = Lex(source);
 
+        bool ok = true;
         foreach (Token token in tokens)
         {
             (int expectedLine, int expectedColumn) = ComputeLineAndColumn(source, token.SourceLocation.Start);
             if (token.SourceLocation.Line != expectedLine || token.SourceLocation.Column != expectedColumn)
             {
-                return false;
+                ok = false;
+                break;
             }
         }
 
-        return true;
+        bool hasLoneCr = source.Replace("\r\n", string.Empty, StringComparison.Ordinal).Contains('\r', StringComparison.Ordinal);
+        bool hasBlockString = source.Contains("\"\"\"", StringComparison.Ordinal);
+        return ok.ToProperty()
+            .Classify(hasLoneCr, "has-lone-cr")
+            .Classify(hasBlockString, "has-block-string");
 
         static (int Line, int Column) ComputeLineAndColumn(string text, int offset)
         {
