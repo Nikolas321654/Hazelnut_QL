@@ -723,9 +723,199 @@ public class BugRegressionAndClusterTests
         Assert.Equal("Unknown operation named ''.", error.Message);
     }
 
+    [Fact]
+    public async Task VariableAtExactMaxValueDepth_MatchesLiteralAndSucceeds()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q.Field(
+                "sum",
+                ScalarTypes.Int,
+                ctx => ((IReadOnlyList<object?>)ctx.Arguments["nums"]!).Sum(v => (int)v!),
+                new ArgumentDefinition("nums", ScalarTypes.Int.ListOf())))
+            .Build();
+
+        GraphQLEngine engine = new(limits: new ExecutionLimits(maxValueDepth: 1));
+        ExecutionResult literalResult = await engine.ExecuteAsync(schema, "{ sum(nums: [1, 2]) }");
+        ExecutionTestAssertions.AssertSuccess(literalResult, """{"sum":3}""");
+
+        ExecutionResult variableResult = await engine.ExecuteAsync(
+            schema,
+            "query($x: [Int]) { sum(nums: $x) }",
+            new Dictionary<string, object?> { ["x"] = new object?[] { 1, 2 } });
+        ExecutionTestAssertions.AssertSuccess(variableResult, """{"sum":3}""");
+    }
+
+    [Fact]
+    public async Task ListEnumeratorDisposeAndDisposedJsonElement_AreCapturedAsExecutionErrors()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q
+                .Field("badDispose", ScalarTypes.Int.ListOf(), _ => ListWhoseDisposeThrows())
+                .Field("badDisposeNonNull", ScalarTypes.Int.ListOf().NonNull(), _ => ListWhoseDisposeThrows())
+                .Field("disposedJson", ScalarTypes.Int.ListOf(), _ => CreateDisposedJsonArray()))
+            .Build();
+
+        GraphQLEngine engine = new();
+
+        ExecutionResult disposeResult = await engine.ExecuteAsync(schema, "{ badDispose }");
+        Assert.NotNull(disposeResult.Data);
+        Assert.Null(disposeResult.Data["badDispose"]);
+        GraphQLError disposeError = Assert.Single(disposeResult.Errors);
+        Assert.Equal("dispose failed", disposeError.Message);
+
+        ExecutionResult nonNullDisposeResult = await engine.ExecuteAsync(schema, "{ badDisposeNonNull }");
+        Assert.Null(nonNullDisposeResult.Data);
+        GraphQLError nonNullDisposeError = Assert.Single(nonNullDisposeResult.Errors);
+        Assert.Equal("dispose failed", nonNullDisposeError.Message);
+
+        ExecutionResult disposedJsonResult = await engine.ExecuteAsync(schema, "{ disposedJson }");
+        Assert.NotNull(disposedJsonResult.Data);
+        Assert.Null(disposedJsonResult.Data["disposedJson"]);
+        Assert.Single(disposedJsonResult.Errors);
+    }
+
+    [Fact]
+    public async Task ValidationContextWalk_InlineFragmentsBeforeField_MatchesExpandedDepthSemantics()
+    {
+        SchemaBuilder builder = SchemaBuilder.Create();
+        ObjectType user = builder.Object("User", o => o.Field("id", ScalarTypes.ID));
+        Schema schema = builder.Query("Query", q => q
+            .Field("user", user, _ => Dict(("id", "1"))))
+            .Build();
+
+        const string query = """
+            query {
+              ... {
+                ... {
+                  user { id }
+                }
+              }
+            }
+            """;
+
+        GraphQLEngine engine = new(limits: new ExecutionLimits(maxExpandedDepth: 2));
+        ExecutionResult result = await engine.ExecuteAsync(schema, query);
+        ExecutionTestAssertions.AssertSuccess(result, """{"user":{"id":"1"}}""");
+    }
+
+    [Fact]
+    public void MaxValueDepthExceeded_InWideList_AbortsWithSingleError()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q.Field(
+                "f",
+                ScalarTypes.String,
+                _ => "ok",
+                new ArgumentDefinition("a", ScalarTypes.Int.ListOf().ListOf().ListOf())))
+            .Build();
+
+        DocumentNode doc = Parser.Parse("query { f(a: [[[1, 2, 3, 4, 5]]]) }");
+        IReadOnlyList<GraphQLError> errors = new ValidationEngine().Validate(
+            schema,
+            doc,
+            new ExecutionLimits(maxValueDepth: 2));
+
+        GraphQLError error = Assert.Single(errors);
+        Assert.Equal("Value exceeds maximum nesting depth of 2.", error.Message);
+    }
+
+    [Fact]
+    public void OverlappingFields_LargeListArguments_ConsumeValidationWorkBudget()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q.Field(
+                "f",
+                ScalarTypes.String,
+                _ => "ok",
+                new ArgumentDefinition("a", ScalarTypes.Int.ListOf())))
+            .Build();
+
+        string listLiteral = "[" + string.Join(", ", Enumerable.Repeat("1", 50)) + "]";
+        string query = $$"""
+            {
+              f(a: {{listLiteral}})
+              f(a: {{listLiteral}})
+            }
+            """;
+        DocumentNode doc = Parser.Parse(query);
+
+        ValidationContext tightCtx = new(schema, doc, new ExecutionLimits(maxValidationWork: 20));
+        new OverlappingFieldsCanBeMergedRule().Validate(tightCtx);
+
+        GraphQLError error = Assert.Single(tightCtx.Errors);
+        Assert.Contains("maximum validation complexity budget", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SchemaResolveType_DeeplyNestedNonNullTypeNodes_ReturnsNullWithoutStackOverflow()
+    {
+        Schema schema = SchemaBuilder.Create()
+            .Query("Query", q => q.Field("ok", ScalarTypes.String))
+            .Build();
+
+        TypeNode deepNonNull = new NamedTypeNode
+        {
+            Location = default,
+            Name = "Int"
+        };
+
+        for (int i = 0; i < 20_000; i++)
+        {
+            deepNonNull = new NonNullTypeNode
+            {
+                Location = default,
+                InnerType = deepNonNull
+            };
+        }
+
+        Assert.Null(schema.ResolveType(deepNonNull));
+    }
+
     private static IEnumerable<int> ListThatThrows(Func<Exception> exceptionFactory)
     {
         yield return 1;
         throw exceptionFactory();
+    }
+
+    private static IEnumerable<int> ListWhoseDisposeThrows() => new ThrowingDisposeEnumerable();
+
+    private sealed class ThrowingDisposeEnumerable : IEnumerable<int>
+    {
+        public IEnumerator<int> GetEnumerator() => new ThrowingDisposeEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class ThrowingDisposeEnumerator : IEnumerator<int>
+    {
+        private bool _moved;
+
+        public int Current => 1;
+        object IEnumerator.Current => Current;
+
+        public bool MoveNext()
+        {
+            if (_moved)
+            {
+                return false;
+            }
+
+            _moved = true;
+            return true;
+        }
+
+        public void Reset() => _moved = false;
+
+        public void Dispose() => throw new InvalidOperationException("dispose failed");
+    }
+
+    private static JsonElement CreateDisposedJsonArray()
+    {
+        JsonElement element;
+        using (JsonDocument doc = JsonDocument.Parse("[1, 2]"))
+        {
+            element = doc.RootElement;
+        }
+
+        return element;
     }
 }

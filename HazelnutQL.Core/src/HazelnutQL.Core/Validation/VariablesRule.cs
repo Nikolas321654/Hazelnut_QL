@@ -15,13 +15,18 @@ public class VariablesRule : IValidationRule
 
         foreach (IDefinitionNode def in context.Document.Definitions)
         {
+            if (context.ShouldAbortValidation)
+            {
+                return;
+            }
+
             if (def is OperationDefinitionNode op)
             {
                 ValidateOperation(op, context, globallyVisitedFragments);
             }
         }
 
-        if (globallyVisitedFragments.Count < context.Fragments.Count)
+        if (!context.ShouldAbortValidation && globallyVisitedFragments.Count < context.Fragments.Count)
         {
             Dictionary<string, (VariableDefinitionNode Node, IGraphQLType? Type)> emptyDeclared =
                 new(StringComparer.Ordinal);
@@ -29,12 +34,22 @@ public class VariablesRule : IValidationRule
 
             foreach (FragmentDefinitionNode frag in context.Fragments.Values)
             {
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
                 if (!globallyVisitedFragments.Add(frag.Name))
                 {
                     continue;
                 }
 
                 CheckDirectives(frag.Directives, emptyDeclared, unusedVars, context, 0);
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
                 IGraphQLType? fragType = context.Schema.GetType(frag.TypeCondition.Name);
                 TraverseSelectionSet(
                     frag.SelectionSet,
@@ -69,11 +84,30 @@ public class VariablesRule : IValidationRule
 
         foreach (VariableDefinitionNode varDef in op.VariableDefinitions)
         {
+            if (context.ShouldAbortValidation)
+            {
+                return;
+            }
+
             CheckDirectives(varDef.Directives, declared, usedVariables, context, 0);
         }
 
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
+
         CheckDirectives(op.Directives, declared, usedVariables, context, 0);
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
+
         TraverseSelectionSet(op.SelectionSet, rootType, declared, usedVariables, visitedFragments, context);
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
 
         foreach (string fragName in visitedFragments)
         {
@@ -100,17 +134,27 @@ public class VariablesRule : IValidationRule
         Stack<(SelectionSetNode Set, IGraphQLType? ParentType)> stack = new();
         stack.Push((rootSelectionSet, rootParentType));
 
-        while (stack.Count > 0)
+        while (stack.Count > 0 && !context.ShouldAbortValidation)
         {
             (SelectionSetNode selectionSet, IGraphQLType? parentType) = stack.Pop();
             IGraphQLType? parentNamed = ValidationContext.Unwrap(parentType);
 
             foreach (ISelectionNode selection in selectionSet.Selections)
             {
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
                 switch (selection)
                 {
                     case FieldNode field:
                         CheckDirectives(field.Directives, declared, usedVariables, context, 0);
+                        if (context.ShouldAbortValidation)
+                        {
+                            return;
+                        }
+
                         FieldDefinition? fieldDef = null;
                         if (parentNamed is ObjectType obj)
                         {
@@ -119,6 +163,11 @@ public class VariablesRule : IValidationRule
 
                         foreach (ArgumentNode arg in field.Arguments)
                         {
+                            if (context.ShouldAbortValidation)
+                            {
+                                return;
+                            }
+
                             IGraphQLType? expectedType = null;
                             bool hasLocationDefault = false;
                             if (fieldDef is not null && fieldDef.Arguments.TryGetValue(arg.Name, out ArgumentDefinition? argDef))
@@ -171,6 +220,11 @@ public class VariablesRule : IValidationRule
         {
             foreach (ArgumentNode arg in directive.Arguments)
             {
+                if (context.ShouldAbortValidation)
+                {
+                    return;
+                }
+
                 IGraphQLType? expected = BuiltInDirectives.GetArgumentType(directive.Name, arg.Name);
                 CheckValueVariables(arg.Value, expected, hasLocationDefault: false, declared, usedVariables, context, depth);
             }
@@ -186,6 +240,11 @@ public class VariablesRule : IValidationRule
         ValidationContext context,
         int depth)
     {
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
+
         if (depth > context.Limits.MaxValueDepth)
         {
             context.ReportError($"Value exceeds maximum nesting depth of {context.Limits.MaxValueDepth}.", value.Location);
@@ -223,6 +282,11 @@ public class VariablesRule : IValidationRule
 
                 foreach (ValueNode item in list.Values)
                 {
+                    if (context.ShouldAbortValidation)
+                    {
+                        return;
+                    }
+
                     CheckValueVariables(item, elemType, hasLocationDefault: false, declared, usedVariables, context, depth + 1);
                 }
 
@@ -231,6 +295,11 @@ public class VariablesRule : IValidationRule
             case ObjectValueNode obj:
                 foreach (ObjectFieldNode field in obj.Fields)
                 {
+                    if (context.ShouldAbortValidation)
+                    {
+                        return;
+                    }
+
                     CheckValueVariables(field.Value, null, hasLocationDefault: false, declared, usedVariables, context, depth + 1);
                 }
 

@@ -280,7 +280,12 @@ public class ExecutionEngine
     {
         if (fieldType is NonNullType nonNull)
         {
-            if (ValueCoercer.IsNull(result))
+            if (!TryCheckIsNull(context, result, fieldNodes[0], path, out bool isNull))
+            {
+                throw new NonNullViolationException();
+            }
+
+            if (isNull)
             {
                 context.RecordError(
                     $"Cannot return null for non-nullable field '{fieldNodes[0].Name}'.",
@@ -296,7 +301,12 @@ public class ExecutionEngine
                 result,
                 path).ConfigureAwait(false);
 
-            if (ValueCoercer.IsNull(completed.Value))
+            if (!TryCheckIsNull(context, completed.Value, fieldNodes[0], path, out bool completedIsNull))
+            {
+                throw new NonNullViolationException();
+            }
+
+            if (completedIsNull)
             {
                 if (!completed.Failed)
                 {
@@ -312,7 +322,12 @@ public class ExecutionEngine
             return completed;
         }
 
-        if (ValueCoercer.IsNull(result))
+        if (!TryCheckIsNull(context, result, fieldNodes[0], path, out bool nullableIsNull))
+        {
+            return CompletedValue.Failure;
+        }
+
+        if (nullableIsNull || result is null)
         {
             return CompletedValue.Null;
         }
@@ -385,20 +400,57 @@ public class ExecutionEngine
     {
         if (result is JsonElement json)
         {
-            if (json.ValueKind != JsonValueKind.Array)
+            JsonElement.ArrayEnumerator jsonEnumerator;
+            int jsonLength;
+            try
             {
-                context.RecordError(
-                    $"Expected an enumerable value for list field '{fieldNodes[0].Name}'.",
-                    fieldNodes[0].Location,
-                    path);
+                if (json.ValueKind != JsonValueKind.Array)
+                {
+                    context.RecordError(
+                        $"Expected an enumerable value for list field '{fieldNodes[0].Name}'.",
+                        fieldNodes[0].Location,
+                        path);
+                    return CompletedValue.Failure;
+                }
+
+                jsonLength = json.GetArrayLength();
+                jsonEnumerator = json.EnumerateArray();
+            }
+            catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+            {
+                context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
                 return CompletedValue.Failure;
             }
 
-            List<object?> jsonItems = new(json.GetArrayLength());
+            List<object?> jsonItems = new(jsonLength);
             int jsonIndex = 0;
-            foreach (JsonElement elem in json.EnumerateArray())
+            while (true)
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
+                JsonElement elem;
+                try
+                {
+                    if (!jsonEnumerator.MoveNext())
+                    {
+                        break;
+                    }
+
+                    elem = jsonEnumerator.Current;
+                }
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+                {
+                    context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
+                    return CompletedValue.Failure;
+                }
+
                 IReadOnlyList<object> itemPath = AppendPath(path, jsonIndex);
                 try
                 {
@@ -451,6 +503,7 @@ public class ExecutionEngine
             return CompletedValue.Failure;
         }
 
+        bool disposeFailed = false;
         try
         {
             while (true)
@@ -503,11 +556,23 @@ public class ExecutionEngine
         {
             if (enumerator is IDisposable disposable)
             {
-                disposable.Dispose();
+                try
+                {
+                    disposable.Dispose();
+                }
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+                {
+                    context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), fieldNodes[0].Location, path);
+                    disposeFailed = true;
+                }
             }
         }
 
-        return CompletedValue.FromValue(items);
+        return disposeFailed ? CompletedValue.Failure : CompletedValue.FromValue(items);
     }
 
     private static async Task<CompletedValue> CompleteObjectValueAsync(
@@ -641,6 +706,30 @@ public class ExecutionEngine
         }
 
         return null;
+    }
+
+    private static bool TryCheckIsNull(
+        ExecutionContext context,
+        object? value,
+        FieldNode primaryNode,
+        IReadOnlyList<object> path,
+        out bool isNull)
+    {
+        try
+        {
+            isNull = ValueCoercer.IsNull(value);
+            return true;
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (!ExecutionErrorHelper.IsFatal(ex))
+        {
+            context.RecordError(ExecutionErrorHelper.NormalizeErrorMessage(ex), primaryNode.Location, path);
+            isNull = false;
+            return false;
+        }
     }
 
     private static IReadOnlyList<object> AppendPath(IReadOnlyList<object> path, object segment)

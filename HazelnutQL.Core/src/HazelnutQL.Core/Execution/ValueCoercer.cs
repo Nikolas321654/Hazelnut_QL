@@ -105,7 +105,7 @@ internal static class ValueCoercer
         if (valueNode is VariableNode varNode)
         {
             variables.TryGetValue(varNode.Name, out object? varValue);
-            return ValidateCoercedValueForLocation(expectedType, varValue, contextName, depth + 1, maxDepth);
+            return ValidateCoercedValueForLocation(expectedType, varValue, contextName, depth, maxDepth);
         }
 
         if (valueNode is NullValueNode)

@@ -267,9 +267,9 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
                 return;
             }
 
-            if (!SameArguments(entryA.Field.Arguments, entryB.Field.Arguments, state.Context))
+            if (!SameArguments(entryA.Field.Arguments, entryB.Field.Arguments, state))
             {
-                if (state.Context.ShouldAbortValidation)
+                if (state.Aborted)
                 {
                     return;
                 }
@@ -415,7 +415,7 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         return true;
     }
 
-    private static bool SameArguments(IReadOnlyList<ArgumentNode> argsA, IReadOnlyList<ArgumentNode> argsB, ValidationContext context)
+    private static bool SameArguments(IReadOnlyList<ArgumentNode> argsA, IReadOnlyList<ArgumentNode> argsB, WorkState state)
     {
         if (argsA.Count != argsB.Count)
         {
@@ -430,15 +430,25 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         Dictionary<string, ValueNode> mapA = new(argsA.Count, StringComparer.Ordinal);
         foreach (ArgumentNode arg in argsA)
         {
+            if (!state.ConsumeWork(arg.Location))
+            {
+                return false;
+            }
+
             mapA[arg.Name] = arg.Value;
         }
 
         HashSet<string> matchedB = new(argsB.Count, StringComparer.Ordinal);
         foreach (ArgumentNode argB in argsB)
         {
+            if (!state.ConsumeWork(argB.Location))
+            {
+                return false;
+            }
+
             if (!mapA.TryGetValue(argB.Name, out ValueNode? valueA)
                 || !matchedB.Add(argB.Name)
-                || !AreValuesEqual(valueA, argB.Value, 0, context))
+                || !AreValuesEqual(valueA, argB.Value, 0, state))
             {
                 return false;
             }
@@ -447,12 +457,17 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
         return matchedB.Count == mapA.Count;
     }
 
-    private static bool AreValuesEqual(ValueNode valueA, ValueNode valueB, int depth, ValidationContext context)
+    private static bool AreValuesEqual(ValueNode valueA, ValueNode valueB, int depth, WorkState state)
     {
-        if (depth > context.Limits.MaxValueDepth)
+        if (depth > state.Context.Limits.MaxValueDepth)
         {
-            context.ReportError($"Value exceeds maximum nesting depth of {context.Limits.MaxValueDepth}.", valueA.Location);
-            context.AbortValidation();
+            state.Context.ReportError($"Value exceeds maximum nesting depth of {state.Context.Limits.MaxValueDepth}.", valueA.Location);
+            state.Context.AbortValidation();
+            return false;
+        }
+
+        if (!state.ConsumeWork(valueA.Location))
+        {
             return false;
         }
 
@@ -492,7 +507,7 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
 
                 for (int i = 0; i < lA.Values.Count; i++)
                 {
-                    if (!AreValuesEqual(lA.Values[i], lB.Values[i], depth + 1, context))
+                    if (!AreValuesEqual(lA.Values[i], lB.Values[i], depth + 1, state))
                     {
                         return false;
                     }
@@ -509,15 +524,25 @@ public class OverlappingFieldsCanBeMergedRule : IValidationRule
                 Dictionary<string, ValueNode> fieldsA = new(oA.Fields.Count, StringComparer.Ordinal);
                 foreach (ObjectFieldNode field in oA.Fields)
                 {
+                    if (!state.ConsumeWork(field.Location))
+                    {
+                        return false;
+                    }
+
                     fieldsA[field.Name] = field.Value;
                 }
 
                 HashSet<string> matchedFieldsB = new(oB.Fields.Count, StringComparer.Ordinal);
                 foreach (ObjectFieldNode fieldB in oB.Fields)
                 {
+                    if (!state.ConsumeWork(fieldB.Location))
+                    {
+                        return false;
+                    }
+
                     if (!fieldsA.TryGetValue(fieldB.Name, out ValueNode? fieldValueA)
                         || !matchedFieldsB.Add(fieldB.Name)
-                        || !AreValuesEqual(fieldValueA, fieldB.Value, depth + 1, context))
+                        || !AreValuesEqual(fieldValueA, fieldB.Value, depth + 1, state))
                     {
                         return false;
                     }

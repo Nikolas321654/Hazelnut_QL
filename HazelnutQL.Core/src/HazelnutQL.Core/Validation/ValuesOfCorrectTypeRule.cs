@@ -44,6 +44,11 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
         HashSet<string> seen = new(StringComparer.Ordinal);
         foreach (ArgumentNode arg in node.Arguments)
         {
+            if (context.ShouldAbortValidation)
+            {
+                return;
+            }
+
             if (!seen.Add(arg.Name))
             {
                 continue;
@@ -82,6 +87,11 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
         ValidationContext context,
         int depth)
     {
+        if (context.ShouldAbortValidation)
+        {
+            return;
+        }
+
         if (depth > context.Limits.MaxValueDepth)
         {
             context.ReportError($"Value exceeds maximum nesting depth of {context.Limits.MaxValueDepth}.", valueNode.Location);
@@ -117,6 +127,11 @@ public class ValuesOfCorrectTypeRule : IValidationRule, IASTVisitor
             {
                 foreach (ValueNode item in listNode.Values)
                 {
+                    if (context.ShouldAbortValidation)
+                    {
+                        return;
+                    }
+
                     ValidateValueLiteral(item, listType.ElementType, context, depth + 1);
                 }
             }

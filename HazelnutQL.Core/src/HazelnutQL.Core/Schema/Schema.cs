@@ -70,7 +70,8 @@ public class Schema
             ListTypeNode list => ResolveTypeCore(list.ElementType, depth + 1, maxDepth) is { } elem
                 ? new ListType(elem)
                 : null,
-            NonNullTypeNode nonNull => ResolveTypeCore(nonNull.InnerType, depth, maxDepth) is { } inner
+            NonNullTypeNode nonNull => nonNull.InnerType is not NonNullTypeNode
+                && ResolveTypeCore(nonNull.InnerType, depth, maxDepth) is { } inner
                 && inner is not NonNullType
                 ? new NonNullType(inner)
                 : null,
