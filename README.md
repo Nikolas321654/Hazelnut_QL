@@ -4,8 +4,6 @@
 >
 > Implemented as a pure Class Library with zero dependencies on third-party frameworks, database ORMs, HTTP transports, or reflection.
 
-[![CI/CD Pipeline](https://github.com/Nikolas321654/Hazelnut_QL/actions/workflows/ci.yml/badge.svg)](https://github.com/Nikolas321654/Hazelnut_QL/actions/workflows/ci.yml)
-
 ---
 
 ## 📌 Overview
